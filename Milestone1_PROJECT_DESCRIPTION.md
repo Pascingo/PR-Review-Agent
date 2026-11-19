@@ -70,10 +70,10 @@ Each member owns one component and presents it in the final presentation; all me
 
 | Task | Responsibility |
 | --- | --- |
-| Task A (Member TBD) | LLM backend and agent loop with tool calling |
-| Task B (Member TBD) | GitHub integration: Action, fetching the diff, posting the comment |
-| Task C (Member TBD) | Telegram bot, configuration, `environment.yaml`, README |
-| Task D (Member TBD) | Evaluation: test PRs, measurements, results for the report |
+| Task A (Pascal) | LLM backend and agent loop with tool calling |
+| Task B (Petronela) | GitHub integration: Action, fetching the diff, posting the comment |
+| Task C (Timon) | Telegram bot, configuration, `environment.yaml`, README |
+| Task D (Larissa) | Evaluation: test PRs, measurements, results for the report |
 
 ## Timeline & Milestones
 
