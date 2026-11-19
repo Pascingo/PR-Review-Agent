@@ -6,9 +6,10 @@ configuration, not code. This is the main entry point for all LLM calls."""
 
 import os
 from dataclasses import dataclass
-
+from dotenv import load_dotenv
 import openai
 
+load_dotenv()  # read .env file if present, so we can use os.environ.get() below
 
 # Known providers: name -> (base URL, environment variable holding the API key).
 # The key itself is never stored in code; it is read from the environment
