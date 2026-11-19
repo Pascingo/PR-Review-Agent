@@ -1,1 +1,15 @@
+# Secrets
 .env
+
+# Python
+__pycache__/
+*.pyc
+
+# Tools
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Editor / OS
+.vscode/
+.DS_Store

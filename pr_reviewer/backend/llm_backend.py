@@ -9,8 +9,6 @@ from dataclasses import dataclass
 from dotenv import load_dotenv
 import openai
 
-load_dotenv()  # read .env file if present, so we can use os.environ.get() below
-
 # Known providers: name -> (base URL, environment variable holding the API key).
 # The key itself is never stored in code; it is read from the environment
 # (locally from a .env file, in CI from GitHub Secrets).
@@ -79,3 +77,17 @@ def backend_from_env() -> LLMBackend:
         model_name=model,
         api_key=api_key,
     )
+
+
+if __name__ == "__main__":
+    # Quick connection check: python -m pr_reviewer.backend.llm_backend
+    from dotenv import load_dotenv
+
+    load_dotenv()  # reads .env from the current directory (the repo root)
+    backend = backend_from_env()
+    print(f"Calling {backend} ...")
+    response = backend.get_client().chat.completions.create(
+        model=backend.model_name,
+        messages=[{"role": "user", "content": "Reply with exactly: connection ok"}],
+    )
+    print(response.choices[0].message.content)
