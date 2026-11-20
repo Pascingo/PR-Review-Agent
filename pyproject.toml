@@ -1,0 +1,14 @@
+# Central configuration for the project's tools.
+# pytest, ruff and mypy all read their settings from this file, so everyone
+# on the team (and the GitHub Action) runs them with the same options.
+
+[tool.pytest.ini_options]
+# Add the repository root to the import path, so tests can do
+# `from pr_reviewer.backend ... import ...` without installing the package.
+pythonpath = ["."]
+# Only look for tests here (faster, and avoids picking up sample repos).
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
