@@ -151,6 +151,14 @@ def test_clean_pr_with_no_findings_is_valid(repo: Path) -> None:
     assert result.review.findings == []
 
 
+def test_finding_without_line_number_is_valid() -> None:
+    # The prompt allows "line": null when the model cannot tell the line.
+    # If models.py rejected null, real reviews would fail at random.
+    review_json = VALID_REVIEW.replace('"line": 2', '"line": null')
+
+    assert parse_review(review_json).findings[0].line is None
+
+
 @pytest.mark.parametrize(
     "text",
     [
