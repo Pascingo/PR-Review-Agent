@@ -1,0 +1,278 @@
+"""The review agent: a loop that lets the LLM use tools, then returns a review.
+
+How one review works
+--------------------
+1. We send the system prompt (rules + answer format) and the PR diff.
+2. The model answers in one of two ways:
+   a) with tool calls ("read_file(path='app.py')"): we run the tools, send
+      the results back and ask again (next step), or
+   b) with text: that is its final answer, the JSON review.
+3. If the model still wants tools after `max_steps`, we ask it to answer
+   now without tools ("emergency brake"), so a review always ends.
+4. We validate the JSON with Pydantic. If it is invalid, we send the error
+   back once and let the model correct itself.
+
+Public entry point: `review()`. Everything else is a helper.
+
+Design decisions
+----------------
+- The OpenAI client can be passed in. Tests use a fake client that replays
+  prepared answers, so the loop can be tested without API calls (free, fast,
+  works in CI).
+- Every run can be saved as a JSON trace (all messages, tool calls, timing).
+  This is how we debug the agent, and it is the raw data for the evaluation.
+- API failures (e.g. 503 "model overloaded") are wrapped in a ReviewError
+  with a readable message, so the GitHub Action can report them cleanly.
+"""
+
+import argparse
+import json
+import sys
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import openai
+from pydantic import ValidationError
+
+from pr_reviewer.backend import prompts
+from pr_reviewer.backend.llm_backend import LLMBackend, backend_from_env
+from pr_reviewer.backend.models import Review, ReviewResult
+from pr_reviewer.backend.tools import Toolbox
+
+
+class ReviewError(Exception):
+    """The review could not be completed (API failure or unusable answer)."""
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    """Settings for one review run. The defaults are meant for normal use."""
+
+    # Upper bound for LLM calls in the tool loop. Each step costs one request,
+    # so this also caps cost and rate-limit usage per review.
+    max_steps: int = 5
+    # False = plain LLM review without tools. Used in the evaluation to measure
+    # whether tools actually improve the results.
+    use_tools: bool = True
+    # How often the model may correct an invalid JSON answer.
+    max_fix_attempts: int = 1
+    # Folder for JSON traces; None = do not save traces.
+    trace_dir: Path | None = None
+
+
+def review(
+    diff: str,
+    repo_path: Path,
+    backend: LLMBackend,
+    config: AgentConfig = AgentConfig(),
+    client: Any = None,
+) -> ReviewResult:
+    """Review a pull request diff and return the structured result.
+
+    Args:
+        diff: the unified diff of the pull request (output of `git diff`).
+        repo_path: the checked-out repository, used by the tools.
+        backend: which model to use (see llm_backend.py).
+        config: loop settings.
+        client: optional OpenAI-compatible client; tests pass a fake one.
+
+    Raises:
+        ReviewError: if the API fails or the model never returns a valid review.
+    """
+    start = time.perf_counter()
+    run = _Run(
+        client=client or backend.get_client(),
+        model=backend.model_name,
+        toolbox=Toolbox(repo_path),
+        use_tools=config.use_tools,
+    )
+    run.messages = [
+        {"role": "system", "content": prompts.system_prompt(config.max_steps)},
+        {"role": "user", "content": prompts.user_prompt(diff)},
+    ]
+
+    try:
+        steps = run.tool_loop(config.max_steps)
+        result_review = run.parse_with_retries(config.max_fix_attempts)
+    finally:
+        # Save the trace even if the review failed: failed runs are exactly
+        # the ones we need to look at when debugging.
+        if config.trace_dir is not None:
+            _save_trace(config, backend, run, time.perf_counter() - start)
+
+    return ReviewResult(
+        review=result_review,
+        model=backend.model_name,
+        steps=steps,
+        duration_s=round(time.perf_counter() - start, 2),
+    )
+
+
+class _Run:
+    """State of one review run: the conversation and the request counter.
+
+    Kept as a small class so the loop, the retry logic and the trace all work
+    on the same message list without passing it around everywhere.
+    """
+
+    def __init__(self, client: Any, model: str, toolbox: Toolbox, use_tools: bool) -> None:
+        self.client = client
+        self.model = model
+        self.toolbox = toolbox
+        self.tools = toolbox.schemas() if use_tools else None
+        self.messages: list[dict[str, Any]] = []
+        self.requests = 0  # number of API calls, reported in the trace
+
+    # ------------------------------------------------------------- the loop
+
+    def tool_loop(self, max_steps: int) -> int:
+        """Let the model call tools until it answers with text.
+
+        Returns the number of steps used. After the loop, the last message in
+        self.messages is the model's text answer.
+        """
+        for step in range(1, max_steps + 1):
+            message = self.chat()
+            if not message.tool_calls:
+                return step  # text answer: the model is done
+            for call in message.tool_calls:
+                self.run_tool(call)
+
+        # Budget used up while the model still wanted tools: force an answer.
+        self.messages.append({"role": "user", "content": prompts.FINAL_ANSWER_PROMPT})
+        self.chat(allow_tools=False)
+        return max_steps
+
+    def run_tool(self, call: Any) -> None:
+        """Execute one tool call and add its result to the conversation."""
+        try:
+            arguments = json.loads(call.function.arguments or "{}")
+        except json.JSONDecodeError:
+            # Smaller models sometimes produce broken JSON arguments. We tell
+            # the model instead of crashing, so it can try again.
+            result = f"Error: arguments are not valid JSON: {call.function.arguments!r}"
+        else:
+            result = self.toolbox.run(call.function.name, arguments)
+        # tool_call_id links the result to the request; the API requires it.
+        self.messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+
+    # ------------------------------------------------------ parse and retry
+
+    def parse_with_retries(self, max_fix_attempts: int) -> Review:
+        """Turn the model's last answer into a Review, asking for fixes if needed."""
+        for attempt in range(max_fix_attempts + 1):
+            text = self.messages[-1].get("content") or ""
+            try:
+                return parse_review(text)
+            except ValidationError as e:
+                if attempt == max_fix_attempts:
+                    raise ReviewError(
+                        f"model returned no valid review after {attempt + 1} attempts: {e}"
+                    ) from e
+                # Send the exact validation error back so the model knows
+                # what to fix (e.g. a wrong category value).
+                self.messages.append({"role": "user", "content": prompts.fix_json_prompt(str(e))})
+                self.chat(allow_tools=False)
+        raise AssertionError("unreachable")  # keeps type checkers happy
+
+    # ----------------------------------------------------------- API access
+
+    def chat(self, allow_tools: bool = True) -> Any:
+        """Send the conversation to the model and append its answer.
+
+        allow_tools=False is used for the final answer and JSON fixes: the
+        tools stay declared (some providers reject a conversation that
+        contains tool calls but no tool list), but tool_choice="none"
+        forbids new calls.
+        """
+        kwargs: dict[str, Any] = {"model": self.model, "messages": self.messages}
+        if self.tools:
+            kwargs["tools"] = self.tools
+            if not allow_tools:
+                kwargs["tool_choice"] = "none"
+        try:
+            response = self.client.chat.completions.create(**kwargs)
+        except openai.APIError as e:
+            # The client already retried rate limits and server errors
+            # (see LLMBackend.max_retries); if we land here, it gave up.
+            raise ReviewError(f"LLM API call failed: {e}") from e
+        self.requests += 1
+
+        message = response.choices[0].message
+        # Store the answer as a plain dict, which is what the API expects
+        # back in the next request and what we can write to the trace.
+        self.messages.append(message.model_dump(exclude_none=True))
+        return message
+
+
+def parse_review(text: str) -> Review:
+    """Extract and validate the JSON review from the model's answer.
+
+    Models often wrap JSON in Markdown fences (```json ... ```) or add a
+    sentence before it, even when told not to. We therefore take the text
+    from the first '{' to the last '}' and let Pydantic validate that.
+    Raises pydantic.ValidationError if it is not a valid review.
+    """
+    start, end = text.find("{"), text.rfind("}")
+    candidate = text[start : end + 1] if start != -1 and end > start else text
+    return Review.model_validate_json(candidate)
+
+
+def _save_trace(config: AgentConfig, backend: LLMBackend, run: _Run, duration_s: float) -> None:
+    """Write the whole run to a JSON file for debugging and evaluation.
+
+    The API key is never written: we store only the backend's name and model.
+    """
+    assert config.trace_dir is not None
+    config.trace_dir.mkdir(parents=True, exist_ok=True)
+    trace = {
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "provider": backend.name,
+        "model": backend.model_name,
+        "prompt_version": prompts.PROMPT_VERSION,
+        "config": {k: str(v) for k, v in asdict(config).items()},
+        "requests": run.requests,
+        "duration_s": round(duration_s, 2),
+        "messages": run.messages,
+    }
+    name = f"{datetime.now():%Y%m%d-%H%M%S}-{backend.model_name.replace('/', '_')}.json"
+    (config.trace_dir / name).write_text(json.dumps(trace, indent=2, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------- local use
+
+
+def main() -> None:
+    """Run a review from the command line, for development and evaluation.
+
+    Example (from the repository root):
+        git diff main > changes.diff
+        python -m pr_reviewer.backend.agent changes.diff --repo .
+    """
+    from dotenv import load_dotenv  # only needed locally, not in the Action
+
+    parser = argparse.ArgumentParser(description="Review a diff with the LLM agent.")
+    parser.add_argument("diff", type=Path, help="diff file, or '-' to read from stdin")
+    parser.add_argument("--repo", type=Path, default=Path("."), help="repository for the tools")
+    parser.add_argument("--no-tools", action="store_true", help="review without tools")
+    parser.add_argument("--max-steps", type=int, default=5)
+    parser.add_argument("--trace-dir", type=Path, default=Path("traces"))
+    args = parser.parse_args()
+
+    load_dotenv()
+    diff = sys.stdin.read() if str(args.diff) == "-" else args.diff.read_text()
+    config = AgentConfig(
+        max_steps=args.max_steps, use_tools=not args.no_tools, trace_dir=args.trace_dir
+    )
+    try:
+        result = review(diff, args.repo, backend_from_env(), config)
+    except ReviewError as e:
+        sys.exit(f"Review failed: {e}")
+    print(result.model_dump_json(indent=2))
+
+
+if __name__ == "__main__":
+    main()
