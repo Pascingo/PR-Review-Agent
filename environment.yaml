@@ -4,6 +4,10 @@ channels:
 dependencies:
   - python=3.12
   - pip
-  - requests      # Telegram- und GitHub-API
-  - ruff          # Linter, den der Agent aufruft
-  - pytest        # Tests, die der Agent aufruft
+  - openai         # LLM-API
+  - pydantic       # Datenmodelle und JSON-Validierung (models.py)
+  - requests       # Telegram- und GitHub-API
+  - pytest         # Tests, die der Agent aufruft
+  - python-dotenv  # .env-Dateien laden
+  - pip:
+      - ruff       # Linter, den der Agent aufruft; via pip, damit `python -m ruff` funktioniert
