@@ -1,0 +1,11 @@
+name: pr-review-agent
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - requests      # Telegram- und GitHub-API
+  - ruff          # Linter, den der Agent aufruft
+  - pytest        # Tests, die der Agent aufruft
+  - pip:
+      - openai    # LLM-Zugriff über OpenAI-kompatible API
