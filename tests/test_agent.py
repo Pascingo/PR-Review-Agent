@@ -15,7 +15,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
 import openai
 import pytest
 
@@ -44,6 +43,19 @@ VALID_REVIEW = json.dumps(
         ],
     }
 )
+
+
+class FakeAPIError(openai.APIError):
+    """Stands in for any API failure (e.g. 503 "model overloaded").
+
+    The real openai exceptions need an HTTP request object from the library's
+    internal HTTP client, which differs between openai versions. A subclass
+    that skips that constructor keeps the tests independent of those details,
+    while `except openai.APIError` in the agent still catches it.
+    """
+
+    def __init__(self, message: str) -> None:
+        Exception.__init__(self, message)
 
 
 class FakeMessage:
@@ -218,10 +230,8 @@ def test_model_cannot_read_env_file(repo: Path) -> None:
 
 
 def test_api_error_becomes_review_error(repo: Path) -> None:
-    outage = openai.APIConnectionError(request=httpx.Request("POST", "http://fake"))
-
     with pytest.raises(ReviewError, match="LLM API call failed"):
-        run_review(repo, [outage])
+        run_review(repo, [FakeAPIError("503 model overloaded")])
 
 
 def test_no_tools_mode_sends_no_tool_schemas(repo: Path) -> None:
