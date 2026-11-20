@@ -20,3 +20,7 @@ traces/
 
 # Secrets
 .secrets.txt
+
+
+#personal note files
+.notes.txt
