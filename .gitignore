@@ -13,3 +13,7 @@ __pycache__/
 # Editor / OS
 .vscode/
 .DS_Store
+
+# Agent output
+traces/
+*.diff
