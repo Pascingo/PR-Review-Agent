@@ -1,4 +1,5 @@
-"""Tools the review agent can call: read a file, run the linter, run the tests.
+"""Tools the review agent can call: read a file, run the linter, run the tests,
+and verify a suspected bug with a test of its own.
 
 How tools fit into the agent
 ----------------------------
@@ -26,17 +27,47 @@ Design rules (and why)
    and a huge file or log must not exceed the model's context window or our
    free-tier token limit.
 
+4. Commands run without our secrets.
+   `run_tests` runs code from the PR, and `run_check` runs code written by
+   the model. Both could try to read environment variables such as
+   GEMINI_API_KEY or a GitHub token and leak them (e.g. by printing them into
+   the output, which then ends up in a PR comment). Commands therefore get a
+   minimal environment that contains no secrets (see `_minimal_env()`).
+
+Verification with run_check (suggested in the project feedback)
+---------------------------------------------------------------
+Instead of only claiming "this is a bug", the model can prove it: it writes a
+small pytest test that asserts the *correct* behaviour. If the test fails,
+the bug is demonstrated. Each run is recorded in `Toolbox.checks` under an id
+like "check_1". The agent later uses these records, not the model's word, to
+mark findings as verified (see models.py).
+
+A failing test is only evidence if the test itself is sound. We therefore
+distinguish three outcomes:
+- failed: the test ran and an assertion or the code under test failed
+          -> the bug is demonstrated
+- passed: the code behaves correctly -> the suspicion is refuted
+- broken: the test could not run properly (syntax error, unknown name,
+          missing import, no test found) -> no evidence either way
+
+Known limitation: a test can also fail because the model expected the wrong
+behaviour. That is why the test code is kept as evidence and shown to the PR
+author, who can judge it.
+
 Security note for the GitHub Action (relevant for member B)
 -----------------------------------------------------------
-`run_tests` executes code from the pull request. That is fine for PRs from
-our own team, but unsafe for PRs from unknown forks: their "tests" could
-contain any code. The Action should only run the agent with tools enabled
-for trusted PRs.
+`run_tests` executes code from the pull request, and `run_check` executes
+code written by the model, which may be influenced by the pull request. That
+is fine for PRs from our own team, but unsafe for PRs from unknown forks.
+The Action should only run the agent with tools enabled for trusted PRs.
 """
 
+import os
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -46,13 +77,40 @@ from typing import Any
 # on the free tier: 16K tokens per minute).
 MAX_OUTPUT_CHARS = 8_000
 
-# Upper bound for linter and test runs. Our test suites are small,  
-# anything longer is most likely an endless loop.
+# Upper bound for linter and test-suite runs. Our test suites are small, so two
+# minutes is generous; anything longer is most likely an endless loop.
 COMMAND_TIMEOUT_S = 120
+
+# A single verification test should take seconds, not minutes.
+CHECK_TIMEOUT_S = 30
+
+# Verification tests are meant to be small and focused.
+MAX_TEST_CODE_CHARS = 6_000
+
+# Folder (inside the repository) where verification tests are written while
+# they run. Placing them inside the repository lets them import its modules
+# exactly like the project's own tests. Each file is deleted after its run.
+CHECKS_DIR = ".agent_checks"
 
 # Files the model must never see, even though they are inside the repository.
 # '.env' holds our API keys locally. Add more names here if needed.
 BLOCKED_NAMES = {".env"}
+
+# Environment variables commands may see. Everything else (API keys, tokens)
+# is left out. These are only what Python and pytest need to run normally.
+ALLOWED_ENV_VARS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT")
+
+# pytest failure reasons that point to a broken test rather than a bug in the
+# code under test (e.g. the model misspelled a name or imported a module that
+# does not exist). Undefined names in the code under test are not lost: the
+# linter (ruff, rule F821) reports those reliably.
+BROKEN_TEST_ERRORS = (
+    "NameError",
+    "ImportError",
+    "ModuleNotFoundError",
+    "SyntaxError",
+    "IndentationError",
+)
 
 
 def truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
@@ -64,6 +122,24 @@ def truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     if len(text) <= limit:
         return text
     return text[:limit] + f"\n... [truncated, {len(text) - limit} more characters]"
+
+
+class CheckStatus(StrEnum):
+    """Outcome of a verification test (see module docstring)."""
+
+    FAILED = "failed"  # the bug is demonstrated
+    PASSED = "passed"  # the suspicion is refuted
+    BROKEN = "broken"  # the test itself could not run properly
+
+
+@dataclass(frozen=True)
+class Check:
+    """Record of one verification test, kept by the agent as evidence."""
+
+    id: str
+    test_code: str
+    status: CheckStatus
+    output: str
 
 
 class Toolbox:
@@ -80,6 +156,10 @@ class Toolbox:
         # symlinks. All safety checks compare against this normalised path.
         self.repo = repo_path.resolve()
 
+        # Every verification test that ran, by id ("check_1", ...). The agent
+        # reads this after the loop to mark findings as verified.
+        self.checks: dict[str, Check] = {}
+
         # Tool name -> Python function. The agent looks tools up here by the
         # name the model sends. Only names in this dict can ever be executed,
         # so the model cannot call arbitrary functions.
@@ -87,6 +167,7 @@ class Toolbox:
             "read_file": self.read_file,
             "run_linter": self.run_linter,
             "run_tests": self.run_tests,
+            "run_check": self.run_check,
         }
 
     # ------------------------------------------------------------------ tools
@@ -128,9 +209,10 @@ class Toolbox:
         # as the agent, i.e. from our conda environment, instead of whatever
         # 'ruff' happens to be first on the PATH. '--output-format=concise'
         # prints one line per finding, which keeps the output short.
-        return self._run(
+        exit_code, output = self._run(
             [sys.executable, "-m", "ruff", "check", "--output-format=concise", str(target)]
         )
+        return truncate(f"exit code {exit_code}\n{output}")
 
     def run_tests(self) -> str:
         """Run the repository's test suite with pytest.
@@ -141,7 +223,51 @@ class Toolbox:
         """
         # -q and --no-header shorten the output; -x stops at the first
         # failure, which is enough evidence and saves time and tokens.
-        return self._run([sys.executable, "-m", "pytest", "-q", "--no-header", "-x"])
+        exit_code, output = self._run(
+            [sys.executable, "-m", "pytest", "-q", "--no-header", "-x", "-p", "no:cacheprovider"]
+        )
+        return truncate(f"exit code {exit_code}\n{output}")
+
+    def run_check(self, test_code: str) -> str:
+        """Write a verification test, run it, record the result, clean up.
+
+        Returns a short report for the model that starts with the check id and
+        the outcome, so the model can reference the id in its finding.
+        """
+        if not test_code.strip():
+            return "Error: test_code is empty"
+        if len(test_code) > MAX_TEST_CODE_CHARS:
+            return (
+                f"Error: test_code is too long ({len(test_code)} characters, "
+                f"max {MAX_TEST_CODE_CHARS}). Write one small, focused test."
+            )
+
+        check_id = f"check_{len(self.checks) + 1}"
+        checks_dir = self.repo / CHECKS_DIR
+        test_file = checks_dir / f"test_{check_id}.py"
+        try:
+            checks_dir.mkdir(exist_ok=True)
+            test_file.write_text(test_code, encoding="utf-8")
+            # -rfE adds one summary line per failure/error, e.g.
+            # "FAILED .../test_check_1.py::test_x - AssertionError: ...",
+            # which _classify() uses to tell real failures from broken tests.
+            exit_code, output = self._run(
+                [
+                    sys.executable, "-m", "pytest", str(test_file),
+                    "-q", "--no-header", "-rfE", "-p", "no:cacheprovider",
+                ],
+                timeout_s=CHECK_TIMEOUT_S,
+            )
+        finally:
+            # Leave the repository exactly as we found it.
+            test_file.unlink(missing_ok=True)
+            if checks_dir.exists() and not any(checks_dir.iterdir()):
+                checks_dir.rmdir()
+
+        status = _classify(exit_code, output)
+        output = truncate(output, 3_000)  # evidence must stay short enough for a PR comment
+        self.checks[check_id] = Check(check_id, test_code, status, output)
+        return f"{check_id}: {status.value.upper()} ({_explain(status)})\n{output}"
 
     # --------------------------------------------------------------- dispatch
 
@@ -193,6 +319,24 @@ class Toolbox:
                 "change may break existing behaviour.",
                 {"type": "object", "properties": {}},  # no parameters
             ),
+            _schema(
+                "run_check",
+                "Verify a suspected bug by running a pytest test you write. The test "
+                "must import the code under test from the repository (imports work "
+                "like in the project's own tests) and assert the CORRECT behaviour, "
+                "so it FAILS if the bug exists. Returns a check id and the outcome: "
+                "FAILED = bug demonstrated, PASSED = no bug, BROKEN = fix your test.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "test_code": {
+                            "type": "string",
+                            "description": "Complete Python test file with one or a few test functions.",
+                        }
+                    },
+                    "required": ["test_code"],
+                },
+            ),
         ]
 
     # ---------------------------------------------------------------- helpers
@@ -214,26 +358,77 @@ class Toolbox:
             return f"Error: access to {path!r} is not allowed"
         return resolved
 
-    def _run(self, command: list[str]) -> str:
-        """Run a command in the repository and return exit code and output.
+    def _run(self, command: list[str], timeout_s: int = COMMAND_TIMEOUT_S) -> tuple[int, str]:
+        """Run a command in the repository; return its exit code and output.
 
         - cwd=self.repo: the command sees the repository as working directory,
-          so ruff and pytest pick up the project's own configuration.
+          so ruff and pytest pick up the project's own configuration, and
+          'python -m pytest' can import the repository's modules.
+        - env=_minimal_env(): no secrets for code from the PR or the model.
         - command is a list, not a string, so no shell is involved and
           nothing in a path can be interpreted as an extra shell command.
         - stdout and stderr are combined because tools print useful
           information to both.
-        - The exit code is included because it tells the model the outcome
-          at a glance (0 = no lint findings / all tests passed).
+        - A timeout is reported as exit code -1, so callers can handle it
+          like any other failed run.
         """
         try:
             result = subprocess.run(
-                command, cwd=self.repo, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S
+                command,
+                cwd=self.repo,
+                env=_minimal_env(),
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
             )
         except subprocess.TimeoutExpired:
-            return f"Error: command timed out after {COMMAND_TIMEOUT_S} s"
+            return -1, f"Error: command timed out after {timeout_s} s"
         output = (result.stdout + result.stderr).strip() or "(no output)"
-        return truncate(f"exit code {result.returncode}\n{output}")
+        return result.returncode, output
+
+
+def _minimal_env() -> dict[str, str]:
+    """Environment for subprocesses: only harmless variables, no secrets.
+
+    PYTHONDONTWRITEBYTECODE stops Python from creating __pycache__ folders in
+    the repository under review, so the tools leave it unchanged.
+    """
+    env = {name: os.environ[name] for name in ALLOWED_ENV_VARS if name in os.environ}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def _classify(exit_code: int, output: str) -> CheckStatus:
+    """Decide whether a verification test demonstrates a bug.
+
+    pytest exit codes: 0 = all passed, 1 = some tests failed,
+    2 = interrupted (e.g. the test file cannot be imported),
+    5 = no tests collected. A timeout is reported as -1 by `_run`.
+    """
+    if exit_code == 0:
+        return CheckStatus.PASSED
+    if exit_code != 1:
+        return CheckStatus.BROKEN
+
+    # Exit code 1: look at why the tests failed. One summary line per problem:
+    # "FAILED <test> - <reason>" or "ERROR <test> - <reason>". ERROR means the
+    # test setup failed (e.g. unknown fixture), so it is no evidence either.
+    problems = [line for line in output.splitlines() if line.startswith(("FAILED", "ERROR"))]
+    real_failures = [
+        line
+        for line in problems
+        if line.startswith("FAILED") and not any(err in line for err in BROKEN_TEST_ERRORS)
+    ]
+    return CheckStatus.FAILED if real_failures else CheckStatus.BROKEN
+
+
+def _explain(status: CheckStatus) -> str:
+    """One-line hint for the model about what an outcome means for it."""
+    return {
+        CheckStatus.FAILED: "the bug is demonstrated; reference this check id in your finding",
+        CheckStatus.PASSED: "the code behaves correctly; do not report this suspicion",
+        CheckStatus.BROKEN: "the test itself is broken; fix it or drop the suspicion",
+    }[status]
 
 
 def _schema(name: str, description: str, parameters: dict[str, Any]) -> dict[str, Any]:
