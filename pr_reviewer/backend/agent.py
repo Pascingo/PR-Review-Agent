@@ -137,7 +137,7 @@ class _Run:
         for step in range(1, max_steps + 1):
             message = self.chat()
             if not message.tool_calls:
-                return step  # text answer: the model is done
+                
             for call in message.tool_calls:
                 self.run_tool(call)
 
