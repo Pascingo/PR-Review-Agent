@@ -11,3 +11,4 @@ dependencies:
   - python-dotenv  # .env-Dateien laden
   - pip:
       - ruff       # Linter, den der Agent aufruft; via pip, damit `python -m ruff` funktioniert
+      - mcp        # GitHub MCP client (pr_reviewer/github/mcp_client.py)
