@@ -28,7 +28,7 @@ jobs:
       (github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30 # the script waits up to 7 minutes if the LLM is busy
     defaults:
       run:
         shell: bash -el {0} # needed so that the conda environment is active
