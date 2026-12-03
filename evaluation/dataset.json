@@ -1,0 +1,107 @@
+[
+  {
+    "id": "off-by-one",
+    "name": "Off-by-one range",
+    "diff": "diff --git a/total.py b/total.py\nnew file mode 100644\n--- /dev/null\n+++ b/total.py\n@@ -0,0 +1,4 @@\n+def sum_total(values):\n+    total = 0\n+    for i in range(len(values) - 1):\n+        total += values[i]\n+    return total\n",
+    "repo_files": {"total.py": "def sum_total(values):\n    total = 0\n    for i in range(len(values) - 1):\n        total += values[i]\n    return total\n"},
+    "bug": {"file": "total.py", "line": 3, "category": "bug", "signals": ["range", "last", "off-by-one", "len"]}
+  },
+  {
+    "id": "missing-none-check",
+    "name": "Missing None check",
+    "diff": "diff --git a/user.py b/user.py\n--- a/user.py\n+++ b/user.py\n@@ -1,3 +1,4 @@\n def format_name(user):\n-    return user.get(\"name\").upper()\n+    if user is not None:\n+        return user.get(\"name\").upper()\n",
+    "repo_files": {"user.py": "def format_name(user):\n    if user is not None:\n        return user.get(\"name\").upper()\n"},
+    "bug": {"file": "user.py", "line": 2, "category": "bug", "signals": ["none", "name", "attribute", "null"]}
+  },
+  {
+    "id": "hardcoded-password",
+    "name": "Hardcoded password",
+    "diff": "diff --git a/config.py b/config.py\n--- a/config.py\n+++ b/config.py\n@@ -1,2 +1,3 @@\n+PASSWORD = \"admin123\"\n+\n def connect():\n",
+    "repo_files": {"config.py": "PASSWORD = \"admin123\"\n\ndef connect():\n    pass\n"},
+    "bug": {"file": "config.py", "line": 1, "category": "risk", "signals": ["password", "secret", "hardcoded", "credential"]}
+  },
+  {
+    "id": "sql-injection",
+    "name": "SQL injection",
+    "diff": "diff --git a/database.py b/database.py\n--- a/database.py\n+++ b/database.py\n@@ -1,4 +1,5 @@\n def get_user(cursor, user_id):\n-    cursor.execute(\"SELECT * FROM users WHERE id = ?\", (user_id,))\n+    query = \"SELECT * FROM users WHERE id = \" + user_id\n+    cursor.execute(query)\n",
+    "repo_files": {"database.py": "def get_user(cursor, user_id):\n    query = \"SELECT * FROM users WHERE id = \" + user_id\n    cursor.execute(query)\n"},
+    "bug": {"file": "database.py", "line": 2, "category": "risk", "signals": ["sql", "injection", "parameter", "query"]}
+  },
+  {
+    "id": "wrong-exception",
+    "name": "Wrong exception handling",
+    "diff": "diff --git a/files.py b/files.py\n--- a/files.py\n+++ b/files.py\n@@ -1,3 +1,4 @@\n def read(path):\n-    raise ValueError(\"old\")\n+    try:\n+        open(path).read()\n+    except Exception:\n+        return \"\"\n",
+    "repo_files": {"files.py": "def read(path):\n    try:\n        open(path).read()\n    except Exception:\n        return \"\"\n"},
+    "bug": {"file": "files.py", "line": 4, "category": "risk", "signals": ["exception", "broad", "swallow", "catch"]}
+  },
+  {
+    "id": "zero-division",
+    "name": "Division by zero",
+    "diff": "diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1,3 +1,4 @@\n def percentage(value, count):\n-    return 100\n+    if count == 0:\n+        return value / count\n",
+    "repo_files": {"calc.py": "def percentage(value, count):\n    if count == 0:\n        return value / count\n"},
+    "bug": {"file": "calc.py", "line": 3, "category": "bug", "signals": ["division", "zero", "divide", "zero division"]}
+  },
+  {
+    "id": "dict-key",
+    "name": "Unhandled dictionary key",
+    "diff": "diff --git a/orders.py b/orders.py\n--- a/orders.py\n+++ b/orders.py\n@@ -1,3 +1,4 @@\n def city(order):\n-    return \"unknown\"\n+    return order[\"address\"][\"city\"]\n",
+    "repo_files": {"orders.py": "def city(order):\n    return order[\"address\"][\"city\"]\n"},
+    "bug": {"file": "orders.py", "line": 2, "category": "bug", "signals": ["key", "missing", "dict", "address"]}
+  },
+  {
+    "id": "bool-return",
+    "name": "Wrong boolean result",
+    "diff": "diff --git a/checks.py b/checks.py\n--- a/checks.py\n+++ b/checks.py\n@@ -1,3 +1,4 @@\n def is_positive(value):\n-    return value > 0\n+    return value >= 0\n",
+    "repo_files": {"checks.py": "def is_positive(value):\n    return value >= 0\n"},
+    "bug": {"file": "checks.py", "line": 2, "category": "bug", "signals": ["zero", "positive", "comparison", "boolean"]}
+  },
+  {
+    "id": "list-mutation",
+    "name": "Mutation during iteration",
+    "diff": "diff --git a/cleanup.py b/cleanup.py\n--- a/cleanup.py\n+++ b/cleanup.py\n@@ -1,4 +1,5 @@\n def remove_invalid(items):\n-    return [item for item in items if item is not None]\n+    for item in items:\n+        if item is None:\n+            items.remove(item)\n",
+    "repo_files": {"cleanup.py": "def remove_invalid(items):\n    for item in items:\n        if item is None:\n            items.remove(item)\n"},
+    "bug": {"file": "cleanup.py", "line": 4, "category": "bug", "signals": ["mutation", "iterate", "remove", "list"]}
+  },
+  {
+    "id": "path-traversal",
+    "name": "Path traversal",
+    "diff": "diff --git a/upload.py b/upload.py\n--- a/upload.py\n+++ b/upload.py\n@@ -1,3 +1,4 @@\n def save(upload_dir, filename, data):\n-    pass\n+    path = upload_dir + \"/\" + filename\n+    open(path, \"wb\").write(data)\n",
+    "repo_files": {"upload.py": "def save(upload_dir, filename, data):\n    path = upload_dir + \"/\" + filename\n    open(path, \"wb\").write(data)\n"},
+    "bug": {"file": "upload.py", "line": 2, "category": "risk", "signals": ["path", "traversal", "filename", "escape"]}
+  },
+  {
+    "id": "race-check",
+    "name": "TOCTOU file check",
+    "diff": "diff --git a/filesafe.py b/filesafe.py\n--- a/filesafe.py\n+++ b/filesafe.py\n@@ -1,5 +1,6 @@\n def read_if_exists(path):\n-    return None\n+    if os.path.exists(path):\n+        return open(path).read()\n",
+    "repo_files": {"filesafe.py": "import os\n\ndef read_if_exists(path):\n    if os.path.exists(path):\n        return open(path).read()\n"},
+    "bug": {"file": "filesafe.py", "line": 4, "category": "risk", "signals": ["race", "exists", "check", "open", "toctou"]}
+  },
+  {
+    "id": "float-comparison",
+    "name": "Exact float comparison",
+    "diff": "diff --git a/pricing.py b/pricing.py\n--- a/pricing.py\n+++ b/pricing.py\n@@ -1,3 +1,4 @@\n def discounted(price):\n-    return round(price * 0.9, 2)\n+    if price * 0.9 == 9.0:\n+        return 9.0\n",
+    "repo_files": {"pricing.py": "def discounted(price):\n    if price * 0.9 == 9.0:\n        return 9.0\n"},
+    "bug": {"file": "pricing.py", "line": 2, "category": "risk", "signals": ["float", "precision", "exact", "comparison"]}
+  },
+  {
+    "id": "clean-pricing",
+    "name": "Clean pricing change",
+    "diff": "diff --git a/pricing.py b/pricing.py\n--- a/pricing.py\n+++ b/pricing.py\n@@ -1,3 +1,3 @@\n def price(value):\n-    return value\n+    return round(value, 2)\n",
+    "repo_files": {"pricing.py": "def price(value):\n    return round(value, 2)\n"},
+    "bug": null
+  },
+  {
+    "id": "clean-greeting",
+    "name": "Clean greeting change",
+    "diff": "diff --git a/greeting.py b/greeting.py\n--- a/greeting.py\n+++ b/greeting.py\n@@ -1,2 +1,2 @@\n def greeting(name):\n-    return \"Hello \" + name\n+    return f\"Hello {name}\"\n",
+    "repo_files": {"greeting.py": "def greeting(name):\n    return f\"Hello {name}\"\n"},
+    "bug": null
+  },
+  {
+    "id": "clean-search",
+    "name": "Clean search helper",
+    "diff": "diff --git a/search.py b/search.py\n--- a/search.py\n+++ b/search.py\n@@ -1,4 +1,5 @@\n def contains(items, target):\n-    return False\n+    return target in items\n",
+    "repo_files": {"search.py": "def contains(items, target):\n    return target in items\n"},
+    "bug": null
+  }
+]
