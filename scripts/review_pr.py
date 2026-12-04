@@ -18,14 +18,21 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+from dataclasses import replace
 from pathlib import Path
 
+import openai
 from dotenv import load_dotenv
 
 from pr_reviewer.backend.agent import AgentConfig, ReviewError, review
-from pr_reviewer.backend.llm_backend import backend_from_env
+from pr_reviewer.backend.llm_backend import LLMBackend, backend_from_env
+from pr_reviewer.backend.models import ReviewResult
 from pr_reviewer.github.comments import ReviewDraft, build_review
 from pr_reviewer.github.mcp_client import fetch_diff, post_review
+
+# Minutes to wait before trying again when the LLM is overloaded.
+RETRY_WAITS_MIN = (1, 2, 4)
 
 
 def checkout_pr(pr: int, target: Path) -> None:
@@ -55,6 +62,53 @@ def show(draft: ReviewDraft) -> None:
     print(f"--- Summary ---\n{draft.summary}\n")
 
 
+def is_temporary(error: ReviewError) -> bool:
+    """True if trying again later may help: busy (5xx), rate limit (429), no connection."""
+    cause = error.__cause__
+    if isinstance(cause, openai.APIStatusError):
+        return cause.status_code == 429 or cause.status_code >= 500
+    return isinstance(cause, openai.APIConnectionError)
+
+
+def error_details(error: ReviewError) -> str:
+    """The error plus the provider's own message.
+
+    Gemini sends its errors inside a list, which the openai package leaves out
+    of the error text.
+    """
+    body = getattr(error.__cause__, "body", None)
+    if isinstance(body, list) and body:
+        body = body[0]
+    if isinstance(body, dict):
+        body = body.get("error", body)
+    if isinstance(body, dict):
+        body = body.get("message")
+    text = str(error)
+    if isinstance(body, str) and body and body not in text:
+        text += f" - {body[:1000]}"
+    return text
+
+
+def review_with_waits(
+    diff: str, repo: Path, backend: LLMBackend, config: AgentConfig
+) -> ReviewResult:
+    """Run the review; wait and start over if the LLM is temporarily unavailable.
+
+    Only the review is repeated, never the posting.
+    """
+    # Fewer quick retries inside the client, as they count towards the rate limit.
+    backend = replace(backend, max_retries=1)
+    for minutes in RETRY_WAITS_MIN:
+        try:
+            return review(diff, repo, backend, config)
+        except ReviewError as e:
+            if not is_temporary(e):
+                raise
+            print(f"{error_details(e)}\nTrying again in {minutes} min.", flush=True)
+        time.sleep(minutes * 60)
+    return review(diff, repo, backend, config)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Review a GitHub pull request.")
     parser.add_argument("pr", type=int, help="pull request number")
@@ -78,11 +132,11 @@ def main(argv: list[str] | None = None) -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         try:
             checkout_pr(args.pr, Path(tmp))
-            result = review(diff, Path(tmp), backend_from_env(), config)
+            result = review_with_waits(diff, Path(tmp), backend_from_env(), config)
         except subprocess.CalledProcessError as e:
             sys.exit(f"Could not get the PR's files: {e.stderr}")
         except ReviewError as e:
-            sys.exit(f"Review failed: {e}")
+            sys.exit(f"Review failed: {error_details(e)}")
 
     draft = build_review(result, diff)
     show(draft)  # before posting, so the review is not lost if posting fails
