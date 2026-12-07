@@ -18,9 +18,6 @@ __pycache__/
 traces/
 *.diff
 
-# Secrets
-.secrets.txt
-
 
 #personal note files
 .notes.txt
