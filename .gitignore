@@ -17,4 +17,11 @@ __pycache__/
 # Agent output
 traces/
 *.diff
+
+# Secrets
+.secrets.txt
+
+
+#personal note files
+.notes.txt
 .agent_checks/
