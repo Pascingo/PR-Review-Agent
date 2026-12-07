@@ -24,3 +24,4 @@ traces/
 
 #personal note files
 .notes.txt
+.agent_checks/

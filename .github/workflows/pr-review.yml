@@ -1,0 +1,56 @@
+name: AI PR review
+
+on:
+  # Not on every push: each run uses LLM quota and posts a new review.
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+  # Manual start: Actions > AI PR review > Run workflow.
+  # The agent may run the PR's code, so only enter PRs you trust.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: number
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-review-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    # Skip drafts and PRs from forks (untrusted code must not run here).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30 # the script waits up to 7 minutes if the LLM is busy
+    defaults:
+      run:
+        shell: bash -el {0} # needed so that the conda environment is active
+    steps:
+      # Run the reviewer from main, not from the PR: a PR that breaks the
+      # reviewer (like test PR #8) can then still be reviewed.
+      # The script gets the PR's files itself.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          environment-file: environment.yaml
+          activate-environment: pr-review-agent
+
+      - name: Review the PR and post the result
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          GITHUB_PERSONAL_ACCESS_TOKEN: ${{ secrets.REVIEWER_GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_PROVIDER: gemini
+          LLM_MODEL: gemma-4-31b-it
+        run: python -X utf8 -m scripts.review_pr "$PR_NUMBER" --post
