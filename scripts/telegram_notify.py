@@ -1,15 +1,49 @@
 import os
+from collections import Counter        
 import requests
+from dotenv import load_dotenv
+
+from pr_reviewer.backend.models import ReviewResult 
+
+load_dotenv()  # searches and loads .env
+
+TELEGRAM_TOKEN = os.getenv("telegram_bot_token")
+TELEGRAM_CHAT_ID = os.getenv("telegram_chat_id")
 
 
 def send_message(text):
-    token = ...      # aus os.environ holen
-    chat_id = ...    # aus os.environ holen
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    # TODO: mit requests.post(...) chat_id und text an die url schicken
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    response = requests.post(
+        url,
+        data={"chat_id": TELEGRAM_CHAT_ID, "text": text},
+        timeout=10,
+    )
+    if not response.ok:
+        print(response.text)  # Telegram sagt hier genau, was falsch ist
+    response.raise_for_status()
+    return response.json()
 
 
-if __name__ == "__main__":
-    from dotenv import load_dotenv
-    load_dotenv()
-    send_message("Hallo vom PR-Review-Agent!")
+
+def format_summary(pr: int, result: ReviewResult) -> str:
+    counts = Counter(f.category for f in result.review.findings)
+    if not counts:
+        return f"PR #{pr}: no findings 🎉"
+    parts = []
+    if counts["bug"]:
+        parts.append(f"{counts['bug']} possible bug{'s' if counts['bug'] != 1 else ''}")
+    if counts["risk"]:
+        parts.append(f"{counts['risk']} risk{'s' if counts['risk'] != 1 else ''}")
+    if counts["style"]:
+        parts.append(f"{counts['style']} style hint{'s' if counts['style'] != 1 else ''}")
+    return f"PR #{pr}: " + ", ".join(parts)
+
+def notify_review(pr: int, result: ReviewResult) -> None:
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        print("Telegram not configured, skipping.")
+        return
+    try:
+        send_message(format_summary(pr, result))
+    except requests.RequestException as e:
+        print(f"Telegram notification failed: {e}")  # Review ist trotzdem gepostet
+
