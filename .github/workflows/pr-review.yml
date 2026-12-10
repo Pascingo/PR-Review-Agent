@@ -28,7 +28,7 @@ jobs:
       (github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft)
     runs-on: ubuntu-latest
-    timeout-minutes: 30 # the script waits up to 7 minutes if the LLM is busy
+    timeout-minutes: 25 # setup (~5 min) + the review step's own limit
     defaults:
       run:
         shell: bash -el {0} # needed so that the conda environment is active
@@ -47,12 +47,22 @@ jobs:
           activate-environment: pr-review-agent
 
       - name: Review the PR and post the result
+        # The review is advisory: if the LLM is unavailable, the run is marked
+        # as failed in the log, but the check does not block the pull request.
+        continue-on-error: true
+        # The script waits up to 7 minutes if the LLM is busy, plus request
+        # timeouts. A step timeout (unlike a job timeout) is covered by
+        # continue-on-error, so a hanging LLM cannot turn the check red.
+        timeout-minutes: 15
         env:
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
           GITHUB_PERSONAL_ACCESS_TOKEN: ${{ secrets.REVIEWER_GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_PROVIDER: gemini
-          LLM_MODEL: gemma-4-31b-it
+          # Set the repository variable LLM_MODEL (Settings > Secrets and
+          # variables > Actions > Variables) to switch models without a PR.
+          # Default: the model used in the evaluation, which answers reliably.
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-3.5-flash-lite' }}
           telegram_bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           telegram_chat_id: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python -X utf8 -m scripts.review_pr "$PR_NUMBER" --post
