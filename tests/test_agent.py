@@ -18,9 +18,17 @@ from typing import Any
 import openai
 import pytest
 
-from pr_reviewer.backend.agent import AgentConfig, ReviewError, parse_review, review
+from pr_reviewer.backend import prompts
+from pr_reviewer.backend.agent import (
+    AgentConfig,
+    ReviewError,
+    _apply_syntax_issues,
+    parse_review,
+    review,
+)
 from pr_reviewer.backend.llm_backend import LLMBackend
-from pr_reviewer.backend.models import Category
+from pr_reviewer.backend.models import Category, Finding, Review
+from pr_reviewer.backend.tools import SyntaxIssue
 
 # ------------------------------------------------------------------ helpers
 
@@ -157,6 +165,146 @@ def test_tool_result_is_sent_back_to_model(repo: Path) -> None:
     assert result.steps == 2
 
 
+@pytest.mark.parametrize("use_tools", [True, False])
+def test_syntax_preflight_corrects_model_misdiagnosis(repo: Path, use_tools: bool) -> None:
+    (repo / "loop.py").write_text(
+        "def review(message):\n    if not message.tool_calls:\n        \n"
+    )
+    diff = (
+        "diff --git a/loop.py b/loop.py\n"
+        "--- a/loop.py\n"
+        "+++ b/loop.py\n"
+        "@@ -1,3 +1,3 @@\n"
+        " def review(message):\n"
+        "     if not message.tool_calls:\n"
+        "-        return 1\n"
+        "+        \n"
+    )
+    wrong_reason = json.dumps(
+        {
+            "summary": "The loop may continue until it reaches its step limit.",
+            "findings": [
+                {
+                    "file": "loop.py",
+                    "line": 2,
+                    "category": "bug",
+                    "severity": "medium",
+                    "message": "The loop may continue until it reaches its step limit.",
+                    "confidence": 1.0,
+                }
+            ],
+        }
+    )
+    client = FakeClient([answer(wrong_reason)])
+
+    result = review(diff, repo, BACKEND, AgentConfig(use_tools=use_tools), client=client)
+
+    [finding] = result.review.findings
+    assert finding.file == "loop.py"
+    assert finding.line == 3
+    assert "IndentationError" in finding.message
+    assert "indented block" in finding.message
+    assert "step limit" not in result.review.summary
+    assert "confirmed parser errors" in client.requests[0]["messages"][-1]["content"]
+
+
+# ------------------------------------------------- verification and confidence
+
+
+def review_with(finding: dict[str, Any]) -> str:
+    """A model answer holding one finding, based on VALID_REVIEW's finding."""
+    base = json.loads(VALID_REVIEW)["findings"][0]
+    return json.dumps(
+        {"summary": "One bug found.", "findings": [{**base, **finding}]}, ensure_ascii=False
+    )
+
+
+FAILING_CHECK = json.dumps(
+    {"test_code": "from calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n"}
+)
+PASSING_CHECK = json.dumps(
+    {"test_code": "from calc import add\n\ndef test_add():\n    assert add(3, 1) == 2\n"}
+)
+
+
+def test_unchecked_finding_confidence_is_capped(repo: Path) -> None:
+    result, _ = run_review(repo, [answer(review_with({"confidence": 1.0}))])
+
+    [finding] = result.review.findings
+    assert finding.confidence == prompts.MAX_UNVERIFIED_CONFIDENCE
+    assert finding.verified is False
+
+
+def test_low_confidence_is_not_raised_by_the_cap(repo: Path) -> None:
+    result, _ = run_review(repo, [answer(review_with({"confidence": 0.3}))])
+
+    assert result.review.findings[0].confidence == 0.3
+
+
+def test_failing_check_marks_finding_verified(repo: Path) -> None:
+    result, _ = run_review(
+        repo,
+        [
+            wants_tool("run_check", FAILING_CHECK),
+            answer(review_with({"confidence": 1.0, "check_id": "check_1"})),
+        ],
+    )
+
+    [finding] = result.review.findings
+    assert finding.verified is True
+    assert finding.confidence == 1.0
+    assert finding.evidence is not None
+    assert "assert add(1, 2) == 3" in finding.evidence.test_code
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        # The model names a check that never ran and claims it is verified.
+        [answer(review_with({"confidence": 1.0, "check_id": "check_9", "verified": True}))],
+        # The check ran but passed, so it does not prove the bug.
+        [
+            wants_tool("run_check", PASSING_CHECK),
+            answer(review_with({"confidence": 1.0, "check_id": "check_1"})),
+        ],
+    ],
+    ids=["unknown-check", "passing-check"],
+)
+def test_finding_without_failing_check_is_not_verified(repo: Path, answers: list[Any]) -> None:
+    result, _ = run_review(repo, answers)
+
+    [finding] = result.review.findings
+    assert finding.verified is False
+    assert finding.evidence is None
+    assert finding.confidence == prompts.MAX_UNVERIFIED_CONFIDENCE
+
+
+def test_system_prompt_describes_every_tool(repo: Path) -> None:
+    _, client = run_review(repo, [answer(VALID_REVIEW)])
+
+    system = client.requests[0]["messages"][0]["content"]
+    for tool in client.requests[0]["tools"]:
+        assert tool["function"]["name"] in system
+
+
+def test_syntax_preflight_keeps_unrelated_findings_and_summary() -> None:
+    # A risk next to the syntax error is still a real problem; only a bug
+    # explanation of the same lines conflicts with the parser.
+    model_review = Review(
+        summary="Adds an admin password.",
+        findings=[
+            Finding(file="a.py", line=5, category="risk", severity="high",
+                    message="Hardcoded password", confidence=0.7),
+        ],
+    )
+    issue = SyntaxIssue("a.py", 7, "Python syntax error (IndentationError): x")
+
+    result = _apply_syntax_issues(model_review, [issue])
+
+    assert [f.message for f in result.findings] == ["Hardcoded password", issue.message]
+    assert result.summary == "Confirmed Python syntax error(s): a.py:7. Adds an admin password."
+
+
 def test_clean_pr_with_no_findings_is_valid(repo: Path) -> None:
     result, _ = run_review(repo, [answer('{"summary": "Looks good.", "findings": []}')])
 
@@ -252,6 +400,15 @@ def test_trace_is_saved_without_api_key(repo: Path, tmp_path: Path) -> None:
     assert trace["model"] == "fake-model"
     assert trace["requests"] == 1
     assert "sk-SECRET" not in trace_file.read_text()
+
+
+def test_trace_is_saved_as_utf8(repo: Path, tmp_path: Path) -> None:
+    # Windows' default encoding cannot write "→"; the trace must not depend on it.
+    trace_dir = tmp_path / "traces"
+    run_review(repo, [answer(review_with({"message": "a → b is wrong"}))], trace_dir=trace_dir)
+
+    [trace_file] = trace_dir.iterdir()
+    assert "a → b" in trace_file.read_text(encoding="utf-8")
 
 
 def test_trace_is_saved_when_review_fails(repo: Path, tmp_path: Path) -> None:

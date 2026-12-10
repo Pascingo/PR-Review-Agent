@@ -41,6 +41,8 @@ flowchart LR
 3. If the model still wants tools after `max_steps`, the agent asks it to answer immediately, so a review always ends.
 4. The answer is validated with Pydantic. If it does not match the schema, the exact validation error is sent back once for correction.
 
+Before the model call, the agent parses changed Python files for syntax errors without executing them. Any parser errors are included as evidence and reported as confirmed bugs, even if the model gives a conflicting explanation.
+
 The review is advisory only: the agent never approves, merges or pushes code.
 
 ### Tools
