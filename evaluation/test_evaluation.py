@@ -10,6 +10,8 @@ from pytest import approx
 from evaluation.evaluate import (
     _CountingClient,
     aggregate,
+    combine_runs,
+    finding_matches_category,
     finding_matches_location,
     finding_matches_reason,
     materialize_repo,
@@ -35,7 +37,7 @@ def test_finding_location_matches_nearby_line() -> None:
     assert finding_matches_location(finding("calc.py", 4, "Could divide by zero"), planted)
 
 
-def test_finding_reason_requires_expected_category_and_signal() -> None:
+def test_finding_reason_depends_on_signal_not_category() -> None:
     planted = {"category": "bug", "signals": ["indentationerror", "syntax error"]}
     assert finding_matches_reason(
         finding("step_loop.py", 3, "IndentationError: expected an indented block"), planted
@@ -43,9 +45,11 @@ def test_finding_reason_requires_expected_category_and_signal() -> None:
     assert not finding_matches_reason(
         finding("step_loop.py", 3, "The loop may continue too long"), planted
     )
-    assert not finding_matches_reason(
-        finding("step_loop.py", 3, "Syntax error", Category.RISK), planted
-    )
+    # A right reason filed under another category is still the right reason;
+    # the category is scored on its own.
+    risk = finding("step_loop.py", 3, "Syntax error", Category.RISK)
+    assert finding_matches_reason(risk, planted)
+    assert not finding_matches_category(risk, planted)
 
 
 def test_finding_location_in_wrong_file_does_not_match() -> None:
@@ -80,17 +84,59 @@ def test_counting_client_counts_failed_request_attempts() -> None:
     assert client.requests == 1
 
 
+def load_dataset() -> list[dict]:
+    return json.loads((Path(__file__).parent / "dataset.json").read_text(encoding="utf-8"))
+
+
 def test_dataset_contains_buggy_and_clean_cases() -> None:
-    dataset = json.loads((Path(__file__).parent / "dataset.json").read_text())
+    dataset = load_dataset()
     buggy = [case for case in dataset if case["bug"] is not None]
     clean = [case for case in dataset if case["bug"] is None]
-    assert len(dataset) == 16
+    assert len(dataset) == 21
     assert len(buggy) == 13
-    assert len(clean) == 3
+    assert len(clean) == 8
+    assert len({case["id"] for case in dataset}) == len(dataset)
+
+
+@pytest.mark.parametrize("case", load_dataset(), ids=lambda case: case["id"])
+def test_dataset_case_is_consistent(case: dict) -> None:
+    # Every added line of the diff must exist in the materialized file, and
+    # the planted line must point into that file.
+    added = [line[1:] for line in case["diff"].splitlines() if line.startswith("+") and not line.startswith("+++")]
+    content = "\n".join(case["repo_files"].values())
+    for line in added:
+        assert line in content
+    if case["bug"] is not None:
+        lines = case["repo_files"][case["bug"]["file"]].splitlines()
+        assert 1 <= case["bug"]["line"] <= len(lines)
+        assert case["bug"]["signals"]
+
+
+def test_combine_runs_reports_mean_spread_and_per_case_stability() -> None:
+    def run(diagnosed: int, rate: float) -> dict:
+        summary = {
+            "location_detection_rate": 1.0,
+            "diagnosis_rate": rate,
+            "category_rate": rate,
+            "false_positives_per_pr": 0.0,
+            "llm_requests_per_pr": 2.0,
+            "runtime_s_per_pr": 10.0,
+        }
+        case = {"id": "a", "buggy": True, "location_detected": 1, "reason_correct": diagnosed, "false_positives": 0, "error": None}
+        return {"summary": summary, "cases": [case]}
+
+    report = combine_runs([run(1, 1.0), run(0, 0.0), run(1, 1.0)])
+
+    assert report["summary"]["diagnosis_rate"] == approx(2 / 3, abs=0.0001)
+    assert report["summary"]["spread"]["diagnosis_rate"] == {"min": 0.0, "max": 1.0}
+    assert report["summary"]["repeats"] == 3
+    assert report["per_case"] == [
+        {"id": "a", "buggy": True, "located": 3, "diagnosed": 2, "false_positives": 0, "errors": 0, "runs": 3}
+    ]
 
 
 def test_syntax_error_case_materializes_invalid_python() -> None:
-    dataset = json.loads((Path(__file__).parent / "dataset.json").read_text())
+    dataset = load_dataset()
     case = next(case for case in dataset if case["id"] == "empty-if-suite")
     repo = materialize_repo(case["repo_files"])
     try:

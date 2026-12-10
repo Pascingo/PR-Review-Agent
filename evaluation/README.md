@@ -4,16 +4,24 @@ This folder contains Larissa's evaluation work. Existing project files are not m
 
 ## Dataset
 
-`dataset.json` contains 16 fixed PR cases:
+`dataset.json` contains 21 fixed PR cases:
 
 - 13 buggy PRs with one planted bug each, including an invalid Python syntax case
-- 3 clean PRs
+- 8 clean PRs, some with changes that look suspicious but are correct (renames, a new None guard, a context manager), to measure false positives
+
+Each buggy case contains only its planted bug. A second, unplanned problem (an unclosed file, a missing return) lets the model report a real issue that the scoring then counts as a wrong reason.
 
 The runner materializes each case into a temporary repository and sends the unified diff to the existing review agent.
 
-Results distinguish finding the right location from explaining the bug correctly. A location hit requires the matching file and a line within two lines of the planted line. A correct diagnosis additionally requires the expected finding category and at least one case-specific reason signal in the message. These are automatic proxy metrics, so examples should still be manually checked.
+Results distinguish finding the right location from explaining the bug correctly. A location hit requires the matching file and a line within two lines of the planted line. A correct diagnosis additionally requires at least one case-specific reason signal in the message. Signals are specific phrases ("toctou", "traversal"), not words that appear in almost any message ("open", "path"). The category (bug, risk, style) is reported separately as `category_rate` and does not decide the diagnosis, since a race condition, for example, is both a bug and a risk. These are automatic proxy metrics, so examples should still be manually checked.
 
-After changing the dataset or scoring rules, rerun each configuration before comparing its results with other runs. Existing result JSON files from earlier versions use the previous scoring schema and 15-case dataset.
+After changing the dataset or scoring rules, rerun each configuration before comparing its results with other runs. Result files from earlier versions use the previous scoring and dataset and cannot be compared.
+
+## Repeated runs
+
+LLM answers vary between runs, so one run cannot tell an improvement from luck. The runner therefore runs the whole dataset 3 times by default (`--repeat N` to change it). The summary holds the mean of each rate, with the lowest and highest run under `spread`. `per_case` shows how often each case was located and diagnosed, e.g. `"diagnosed": 2, "runs": 3`. Cases diagnosed in some runs but not all are printed at the end.
+
+Treat a change as an improvement only if its mean is higher and the spreads barely overlap. A difference of one case in one run is noise.
 
 ## Run a live comparison
 

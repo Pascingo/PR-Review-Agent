@@ -46,7 +46,9 @@ A failing test is only evidence if the test itself is sound. We therefore
 distinguish three outcomes:
 - failed: the test ran and an assertion or the code under test failed
           -> the bug is demonstrated
-- passed: the code behaves correctly -> the suspicion is refuted
+- passed: the code behaves as the test expects -> the suspicion is refuted,
+          provided the test asserts the correct behaviour (the model is
+          reminded of this, since it sometimes tests for the error instead)
 - broken: the test could not run properly (syntax error, unknown name,
           missing import, no test found) -> no evidence either way
 
@@ -467,7 +469,10 @@ def _explain(status: CheckStatus) -> str:
     """One-line hint for the model about what an outcome means for it."""
     return {
         CheckStatus.FAILED: "the bug is demonstrated; reference this check id in your finding",
-        CheckStatus.PASSED: "the code behaves correctly; do not report this suspicion",
+        CheckStatus.PASSED: (
+            "the test passed; if it asserts the correct behaviour, the suspicion is "
+            "refuted; if it expects the error or the current output, it proves nothing"
+        ),
         CheckStatus.BROKEN: "the test itself is broken; fix it or drop the suspicion",
     }[status]
 

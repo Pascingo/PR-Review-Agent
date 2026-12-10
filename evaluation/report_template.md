@@ -2,17 +2,17 @@
 
 ## Experimental setup
 
-- Test set: 16 fixed PR cases (13 buggy, 3 clean)
+- Test set: 21 fixed PR cases (13 buggy, 8 clean)
 - Planted bugs: ...
 - Models: ...
 - Configurations: tools on and tools off
-- Repeated runs: ...
+- Repeated runs: 3 per configuration; rates as mean (min–max)
 - Environment: Python 3.12, ...
 
 ## Main results
 
 | Configuration | Location detection | Correct diagnosis | False positives/PR | Requests/PR | Runtime/PR |
-|---|---:|---:|---:|---:|
+|---|---:|---:|---:|---:|---:|
 | Model A, tools on | | | | |
 | Model A, tools off | | | | |
 | Model B, tools on | | | | |
