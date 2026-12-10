@@ -23,6 +23,12 @@ LLM answers vary between runs, so one run cannot tell an improvement from luck. 
 
 Treat a change as an improvement only if its mean is higher and the spreads barely overlap. A difference of one case in one run is noise.
 
+## Rate limits and failed reviews
+
+Free API tiers allow only a few requests per minute. The runner pauses 2 seconds between cases (`--delay S` to change it). If a review still fails temporarily (429 rate limit, 5xx busy, no connection), the case is retried after 15, 30 and 60 seconds, so at most about 2 minutes per case. An exhausted daily quota therefore ends the run quickly instead of hanging it.
+
+A review that still fails is recorded with its `error` and left out of the quality rates (detection, diagnosis, false positives): it says nothing about the agent. The summary reports `completed` and `errors`; `per_case.runs` counts completed reviews only. Requests and runtime include failed attempts. If many reviews fail, rerun later instead of comparing the numbers.
+
 ## Run a live comparison
 
 Create a `.env` file in the repository root as described in the main README, with `LLM_PROVIDER`, `LLM_MODEL`, and the matching provider API key. The runner loads that file automatically. Environment variables already set in the shell take precedence.
