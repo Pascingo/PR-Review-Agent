@@ -296,8 +296,15 @@ class Toolbox:
             # which _classify() uses to tell real failures from broken tests.
             exit_code, output = self._run(
                 [
-                    sys.executable, "-m", "pytest", str(test_file),
-                    "-q", "--no-header", "-rfE", "-p", "no:cacheprovider",
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    str(test_file),
+                    "-q",
+                    "--no-header",
+                    "-rfE",
+                    "-p",
+                    "no:cacheprovider",
                 ],
                 timeout_s=CHECK_TIMEOUT_S,
             )
@@ -423,6 +430,7 @@ class Toolbox:
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,
+                check=False,  # a failing exit code is a result, not an error
             )
         except subprocess.TimeoutExpired:
             return -1, f"Error: command timed out after {timeout_s} s"

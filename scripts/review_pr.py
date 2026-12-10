@@ -29,12 +29,7 @@ from pr_reviewer.backend.llm_backend import LLMBackend, backend_from_env
 from pr_reviewer.backend.models import ReviewResult
 from pr_reviewer.github.comments import ReviewDraft, build_review
 from pr_reviewer.github.mcp_client import fetch_diff, post_review
-
-#one new import for sending telegram messages
-
-from scripts.telegram_notify import notify_review    # neu
-
-
+from scripts.telegram_notify import notify_review
 
 # Minutes to wait before trying again when the LLM is overloaded.
 RETRY_WAITS_MIN = (1, 2, 4)
@@ -47,7 +42,9 @@ def checkout_pr(pr: int, target: Path) -> None:
     """
     subprocess.run(
         ["git", "fetch", "--quiet", "origin", f"pull/{pr}/head"],
-        check=True, capture_output=True, text=True,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     archive = subprocess.run(
         ["git", "archive", "--format=tar", "FETCH_HEAD"], check=True, capture_output=True
@@ -142,7 +139,7 @@ def main(argv: list[str] | None = None) -> None:
         return
     asyncio.run(post_review(args.owner, args.repo, args.pr, draft))
     print(f"Review posted on PR #{args.pr}.")
-    notify_review(args.pr, result)                   # neu
+    notify_review(args.pr, result)
 
 
 if __name__ == "__main__":
