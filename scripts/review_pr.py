@@ -31,6 +31,12 @@ from pr_reviewer.backend.models import ReviewResult
 from pr_reviewer.github.comments import ReviewDraft, build_review
 from pr_reviewer.github.mcp_client import fetch_diff, post_review
 
+#two new imports for sendind telegram messages
+from pr_reviewer.github.mcp_client import fetch_diff, post_review
+from scripts.telegram_notify import notify_review    # neu
+
+
+
 # Minutes to wait before trying again when the LLM is overloaded.
 RETRY_WAITS_MIN = (1, 2, 4)
 
@@ -145,6 +151,10 @@ def main(argv: list[str] | None = None) -> None:
         return
     asyncio.run(post_review(args.owner, args.repo, args.pr, draft))
     print(f"Review posted on PR #{args.pr}.")
+
+    asyncio.run(post_review(args.owner, args.repo, args.pr, draft))
+    print(f"Review posted on PR #{args.pr}.")
+    notify_review(args.pr, result)                   # neu
 
 
 if __name__ == "__main__":

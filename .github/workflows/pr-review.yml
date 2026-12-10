@@ -53,4 +53,6 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_PROVIDER: gemini
           LLM_MODEL: gemma-4-31b-it
+          telegram_bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          telegram_chat_id: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python -X utf8 -m scripts.review_pr "$PR_NUMBER" --post
