@@ -14,10 +14,18 @@ def _server(read_only: bool = True) -> StdioServerParameters:
     """
     return StdioServerParameters(
         command="docker",
-        args=["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN",
-              "-e", "GITHUB_TOOLSETS=pull_requests",
-              "-e", f"GITHUB_READ_ONLY={int(read_only)}",
-              "ghcr.io/github/github-mcp-server"],
+        args=[
+            "run",
+            "-i",
+            "--rm",
+            "-e",
+            "GITHUB_PERSONAL_ACCESS_TOKEN",
+            "-e",
+            "GITHUB_TOOLSETS=pull_requests",
+            "-e",
+            f"GITHUB_READ_ONLY={int(read_only)}",
+            "ghcr.io/github/github-mcp-server",
+        ],
         env=dict(os.environ),
     )
 
@@ -25,8 +33,11 @@ def _server(read_only: bool = True) -> StdioServerParameters:
 async def fetch_diff(owner: str, repo: str, pr: int) -> str:
     async with stdio_client(_server()) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
-        return await _call(session, "pull_request_read", {
-            "method": "get_diff", "owner": owner, "repo": repo, "pullNumber": pr})
+        return await _call(
+            session,
+            "pull_request_read",
+            {"method": "get_diff", "owner": owner, "repo": repo, "pullNumber": pr},
+        )
 
 
 async def post_review(owner: str, repo: str, pr: int, draft: ReviewDraft) -> None:
@@ -51,11 +62,23 @@ async def submit_review(
     await _call(session, "pull_request_review_write", {"method": "create", **target})
     try:
         for comment in draft.comments:
-            await _call(session, "add_comment_to_pending_review", {
-                **target, "path": comment.path, "line": comment.line, "side": "RIGHT",
-                "subjectType": "LINE", "body": comment.body})
-        await _call(session, "pull_request_review_write", {
-            "method": "submit_pending", "event": "COMMENT", "body": draft.summary, **target})
+            await _call(
+                session,
+                "add_comment_to_pending_review",
+                {
+                    **target,
+                    "path": comment.path,
+                    "line": comment.line,
+                    "side": "RIGHT",
+                    "subjectType": "LINE",
+                    "body": comment.body,
+                },
+            )
+        await _call(
+            session,
+            "pull_request_review_write",
+            {"method": "submit_pending", "event": "COMMENT", "body": draft.summary, **target},
+        )
     except Exception as error:
         try:
             await _call(

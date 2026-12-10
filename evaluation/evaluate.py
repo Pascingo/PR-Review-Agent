@@ -40,9 +40,7 @@ class _CountingClient:
     def __init__(self, client: Any) -> None:
         self.client = client
         self.requests = 0
-        self.chat = SimpleNamespace(
-            completions=SimpleNamespace(create=self._create)
-        )
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     def _create(self, **kwargs: Any) -> Any:
         self.requests += 1
@@ -268,9 +266,7 @@ def evaluate_repeated(
     "spread"; "per_case" shows how often each case was located/diagnosed.
     """
     runs = [
-        evaluate_dataset(
-            dataset, backend, use_tools, trace_dir / f"run-{index + 1}", delay_s
-        )
+        evaluate_dataset(dataset, backend, use_tools, trace_dir / f"run-{index + 1}", delay_s)
         for index in range(repeats)
     ]
     return combine_runs(runs)

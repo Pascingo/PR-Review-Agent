@@ -1,4 +1,3 @@
-
 """Check whether the configured model supports OpenAI-style tool calling.
 
 Run from the repository root (with -m, so `pr_reviewer` can be imported):
@@ -79,9 +78,7 @@ def main() -> None:
     messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
 
     # Step 3: the model uses the tool result to answer.
-    final = client.chat.completions.create(
-        model=backend.model_name, messages=messages, tools=TOOLS
-    )
+    final = client.chat.completions.create(model=backend.model_name, messages=messages, tools=TOOLS)
     print(f"Step 3 - final answer:   {final.choices[0].message.content!r}")
     print("\nRESULT: tool calling works (expected answer: 6 lines).")
 
