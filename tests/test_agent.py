@@ -157,6 +157,49 @@ def test_tool_result_is_sent_back_to_model(repo: Path) -> None:
     assert result.steps == 2
 
 
+@pytest.mark.parametrize("use_tools", [True, False])
+def test_syntax_preflight_corrects_model_misdiagnosis(repo: Path, use_tools: bool) -> None:
+    (repo / "loop.py").write_text(
+        "def review(message):\n    if not message.tool_calls:\n        \n"
+    )
+    diff = (
+        "diff --git a/loop.py b/loop.py\n"
+        "--- a/loop.py\n"
+        "+++ b/loop.py\n"
+        "@@ -1,3 +1,3 @@\n"
+        " def review(message):\n"
+        "     if not message.tool_calls:\n"
+        "-        return 1\n"
+        "+        \n"
+    )
+    wrong_reason = json.dumps(
+        {
+            "summary": "The loop may continue until it reaches its step limit.",
+            "findings": [
+                {
+                    "file": "loop.py",
+                    "line": 2,
+                    "category": "bug",
+                    "severity": "medium",
+                    "message": "The loop may continue until it reaches its step limit.",
+                    "confidence": 1.0,
+                }
+            ],
+        }
+    )
+    client = FakeClient([answer(wrong_reason)])
+
+    result = review(diff, repo, BACKEND, AgentConfig(use_tools=use_tools), client=client)
+
+    [finding] = result.review.findings
+    assert finding.file == "loop.py"
+    assert finding.line == 3
+    assert "IndentationError" in finding.message
+    assert "indented block" in finding.message
+    assert "step limit" not in result.review.summary
+    assert "confirmed parser errors" in client.requests[0]["messages"][-1]["content"]
+
+
 def test_clean_pr_with_no_findings_is_valid(repo: Path) -> None:
     result, _ = run_review(repo, [answer('{"summary": "Looks good.", "findings": []}')])
 

@@ -26,6 +26,7 @@ Design decisions
 """
 
 import argparse
+import ast
 import json
 import sys
 import time
@@ -39,8 +40,8 @@ from pydantic import ValidationError
 
 from pr_reviewer.backend import prompts
 from pr_reviewer.backend.llm_backend import LLMBackend, backend_from_env
-from pr_reviewer.backend.models import Review, ReviewResult
-from pr_reviewer.backend.tools import Toolbox
+from pr_reviewer.backend.models import Category, Finding, Review, ReviewResult, Severity
+from pr_reviewer.backend.tools import SyntaxIssue, Toolbox
 
 
 class ReviewError(Exception):
@@ -89,14 +90,27 @@ def review(
         toolbox=Toolbox(repo_path),
         use_tools=config.use_tools,
     )
+    syntax_issues = run.toolbox.syntax_issues(_changed_python_files(diff))
+    user_content = prompts.user_prompt(diff)
+    if syntax_issues:
+        diagnostics = "\n".join(
+            f"- {issue.path}:{issue.line}: {issue.message}" for issue in syntax_issues
+        )
+        user_content += (
+            "\n\nDeterministic Python syntax preflight (confirmed parser errors):\n"
+            f"{diagnostics}\n"
+            "Report these as confirmed bugs. Do not replace a syntax diagnosis with a "
+            "speculative runtime explanation."
+        )
     run.messages = [
         {"role": "system", "content": prompts.system_prompt(config.max_steps)},
-        {"role": "user", "content": prompts.user_prompt(diff)},
+        {"role": "user", "content": user_content},
     ]
 
     try:
         steps = run.tool_loop(config.max_steps)
         result_review = run.parse_with_retries(config.max_fix_attempts)
+        result_review = _apply_syntax_issues(result_review, syntax_issues)
     finally:
         # Save the trace even if the review failed: failed runs are exactly
         # the ones we need to look at when debugging.
@@ -108,6 +122,65 @@ def review(
         model=backend.model_name,
         steps=steps,
         duration_s=round(time.perf_counter() - start, 2),
+    )
+
+
+def _changed_python_files(diff: str) -> list[str]:
+    """Extract added/modified Python paths from unified diff file headers."""
+    paths: list[str] = []
+    for line in diff.splitlines():
+        if not line.startswith("+++ "):
+            continue
+        header_path = line[4:]
+        if header_path.startswith('"'):
+            try:
+                path = ast.literal_eval(header_path)
+            except (SyntaxError, ValueError):
+                continue
+            if not isinstance(path, str):
+                continue
+        else:
+            path = header_path.split("\t", 1)[0]
+        path = path.removeprefix("b/")
+        if path != "/dev/null" and path.endswith(".py"):
+            paths.append(path)
+    return list(dict.fromkeys(paths))
+
+
+def _apply_syntax_issues(review: Review, issues: list[SyntaxIssue]) -> Review:
+    """Keep syntax diagnostics authoritative over conflicting nearby findings."""
+    if not issues:
+        return review
+
+    findings = list(review.findings)
+    syntax_findings: list[Finding] = []
+    summaries: list[str] = []
+    for issue in issues:
+        normalized_path = issue.path.replace("\\", "/").removeprefix("./")
+        findings = [
+            finding
+            for finding in findings
+            if not (
+                finding.file.replace("\\", "/").removeprefix("./") == normalized_path
+                and finding.line is not None
+                and abs(finding.line - issue.line) <= 2
+            )
+        ]
+        syntax_findings.append(
+            Finding(
+                file=issue.path,
+                line=issue.line,
+                category=Category.BUG,
+                severity=Severity.HIGH,
+                message=issue.message,
+                confidence=1.0,
+            )
+        )
+        summaries.append(f"{issue.path}:{issue.line}")
+
+    return Review(
+        summary=f"Confirmed Python syntax error(s): {', '.join(summaries)}.",
+        findings=[*findings, *syntax_findings],
     )
 
 

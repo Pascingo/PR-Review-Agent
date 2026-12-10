@@ -62,9 +62,11 @@ is fine for PRs from our own team, but unsafe for PRs from unknown forks.
 The Action should only run the agent with tools enabled for trusted PRs.
 """
 
+import ast
 import os
 import subprocess
 import sys
+import tokenize
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -142,6 +144,15 @@ class Check:
     output: str
 
 
+@dataclass(frozen=True)
+class SyntaxIssue:
+    """A Python syntax error found in a changed file."""
+
+    path: str
+    line: int
+    message: str
+
+
 class Toolbox:
     """The tools for one repository, plus their descriptions for the LLM.
 
@@ -213,6 +224,36 @@ class Toolbox:
             [sys.executable, "-m", "ruff", "check", "--output-format=concise", str(target)]
         )
         return truncate(f"exit code {exit_code}\n{output}")
+
+    def syntax_issues(self, paths: list[str]) -> list[SyntaxIssue]:
+        """Parse changed Python files without executing them."""
+        issues: list[SyntaxIssue] = []
+        for path in paths:
+            file = self._safe_path(path)
+            if isinstance(file, str) or not file.is_file():
+                continue
+            try:
+                with tokenize.open(file) as source_file:
+                    ast.parse(source_file.read(), filename=path)
+            except SyntaxError as error:
+                line = error.lineno or 1
+                details = error.msg or "invalid Python syntax"
+                issues.append(
+                    SyntaxIssue(
+                        path=path,
+                        line=line,
+                        message=f"Python syntax error ({type(error).__name__}): {details}",
+                    )
+                )
+            except UnicodeDecodeError as error:
+                issues.append(
+                    SyntaxIssue(
+                        path=path,
+                        line=1,
+                        message=f"Python source encoding error: {error}",
+                    )
+                )
+        return issues
 
     def run_tests(self) -> str:
         """Run the repository's test suite with pytest.
