@@ -7,44 +7,62 @@ from types import SimpleNamespace
 import pytest
 from pytest import approx
 
-from evaluation.evaluate import _CountingClient, aggregate, finding_matches, materialize_repo
+from evaluation.evaluate import (
+    _CountingClient,
+    aggregate,
+    finding_matches_location,
+    finding_matches_reason,
+    materialize_repo,
+)
 from pr_reviewer.backend.models import Category, Finding, Severity
 
 
-def finding(file: str, line: int | None, message: str) -> Finding:
+def finding(
+    file: str, line: int | None, message: str, category: Category = Category.BUG
+) -> Finding:
     return Finding(
         file=file,
         line=line,
-        category=Category.BUG,
+        category=category,
         severity=Severity.HIGH,
         message=message,
         confidence=0.9,
     )
 
 
-def test_finding_matches_by_nearby_line() -> None:
-    planted = {"file": "calc.py", "line": 3, "signals": ["zero", "division"]}
-    assert finding_matches(finding("calc.py", 4, "Could divide by zero"), planted)
+def test_finding_location_matches_nearby_line() -> None:
+    planted = {"file": "calc.py", "line": 3}
+    assert finding_matches_location(finding("calc.py", 4, "Could divide by zero"), planted)
 
 
-def test_finding_matches_by_message_signal_when_line_unknown() -> None:
-    planted = {"file": "database.py", "line": 2, "signals": ["sql", "injection"]}
-    assert finding_matches(finding("database.py", None, "Possible SQL injection"), planted)
+def test_finding_reason_requires_expected_category_and_signal() -> None:
+    planted = {"category": "bug", "signals": ["indentationerror", "syntax error"]}
+    assert finding_matches_reason(
+        finding("step_loop.py", 3, "IndentationError: expected an indented block"), planted
+    )
+    assert not finding_matches_reason(
+        finding("step_loop.py", 3, "The loop may continue too long"), planted
+    )
+    assert not finding_matches_reason(
+        finding("step_loop.py", 3, "Syntax error", Category.RISK), planted
+    )
 
 
-def test_finding_in_wrong_file_does_not_match() -> None:
-    planted = {"file": "calc.py", "line": 3, "signals": ["zero", "division"]}
-    assert not finding_matches(finding("other.py", 3, "Division by zero"), planted)
+def test_finding_location_in_wrong_file_does_not_match() -> None:
+    planted = {"file": "calc.py", "line": 3}
+    assert not finding_matches_location(finding("other.py", 3, "Division by zero"), planted)
 
 
 def test_aggregate_calculates_detection_and_noise() -> None:
     rows = [
-        {"detected": 1, "expected": 1, "false_positives": 1, "requests": 2, "duration_s": 3.0, "buggy": True},
-        {"detected": 0, "expected": 1, "false_positives": 0, "requests": 1, "duration_s": 1.0, "buggy": True},
-        {"detected": 0, "expected": 0, "false_positives": 2, "requests": 1, "duration_s": 2.0, "buggy": False},
+        {"location_detected": 1, "reason_correct": 0, "expected": 1, "false_positives": 1, "incorrect_reasons": 1, "requests": 2, "duration_s": 3.0, "buggy": True},
+        {"location_detected": 0, "reason_correct": 0, "expected": 1, "false_positives": 0, "incorrect_reasons": 0, "requests": 1, "duration_s": 1.0, "buggy": True},
+        {"location_detected": 0, "reason_correct": 0, "expected": 0, "false_positives": 2, "incorrect_reasons": 0, "requests": 1, "duration_s": 2.0, "buggy": False},
     ]
     summary = aggregate(rows)
-    assert summary["detection_rate"] == 0.5
+    assert summary["location_detection_rate"] == 0.5
+    assert summary["diagnosis_rate"] == 0.0
+    assert summary["incorrect_reasons"] == 1
     assert summary["false_positives_per_pr"] == 1.0
     assert summary["llm_requests_per_pr"] == approx(4 / 3, abs=0.0001)
 
@@ -66,9 +84,21 @@ def test_dataset_contains_buggy_and_clean_cases() -> None:
     dataset = json.loads((Path(__file__).parent / "dataset.json").read_text())
     buggy = [case for case in dataset if case["bug"] is not None]
     clean = [case for case in dataset if case["bug"] is None]
-    assert len(dataset) == 15
-    assert len(buggy) == 12
+    assert len(dataset) == 16
+    assert len(buggy) == 13
     assert len(clean) == 3
+
+
+def test_syntax_error_case_materializes_invalid_python() -> None:
+    dataset = json.loads((Path(__file__).parent / "dataset.json").read_text())
+    case = next(case for case in dataset if case["id"] == "empty-if-suite")
+    repo = materialize_repo(case["repo_files"])
+    try:
+        source = (Path(repo.name) / "step_loop.py").read_text()
+        with pytest.raises(IndentationError):
+            compile(source, "step_loop.py", "exec")
+    finally:
+        repo.cleanup()
 
 
 def test_materialized_repo_contains_expected_file() -> None:

@@ -37,35 +37,44 @@ class _CountingClient:
         return self.client.chat.completions.create(**kwargs)
 
 
-def finding_matches(finding: Finding, planted: dict[str, Any]) -> bool:
-    """Return whether a finding plausibly identifies one planted bug."""
-    if finding.file != planted["file"]:
-        return False
+def finding_matches_location(finding: Finding, planted: dict[str, Any]) -> bool:
+    """Return whether a finding points to the planted file and nearby line."""
+    return (
+        finding.file == planted["file"]
+        and finding.line is not None
+        and abs(finding.line - planted["line"]) <= 2
+    )
 
-    if finding.line is not None and abs(finding.line - planted["line"]) <= 2:
-        return True
 
-    message = finding.message.lower()
-    return sum(signal.lower() in message for signal in planted["signals"]) >= 1
+def finding_matches_reason(finding: Finding, planted: dict[str, Any]) -> bool:
+    """Return whether a finding gives the expected category and a reason signal."""
+    return finding.category.value == planted["category"] and any(
+        signal.lower() in finding.message.lower() for signal in planted["signals"]
+    )
 
 
 def aggregate(results: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """Calculate aggregate evaluation metrics."""
     rows = list(results)
-    detected = sum(row["detected"] for row in rows)
+    located = sum(row["location_detected"] for row in rows)
+    diagnosed = sum(row["reason_correct"] for row in rows)
     expected = sum(row["expected"] for row in rows)
     false_positives = sum(row["false_positives"] for row in rows)
+    incorrect_reasons = sum(row["incorrect_reasons"] for row in rows)
     requests = sum(row["requests"] for row in rows)
     runtime = sum(row["duration_s"] for row in rows)
     return {
         "cases": len(rows),
         "buggy_cases": sum(row["buggy"] for row in rows),
         "clean_cases": sum(not row["buggy"] for row in rows),
-        "bugs_detected": detected,
+        "bugs_located": located,
+        "bugs_diagnosed": diagnosed,
         "bugs_expected": expected,
-        "detection_rate": round(detected / expected, 4) if expected else 0.0,
+        "location_detection_rate": round(located / expected, 4) if expected else 0.0,
+        "diagnosis_rate": round(diagnosed / expected, 4) if expected else 0.0,
         "false_positives": false_positives,
         "false_positives_per_pr": round(false_positives / len(rows), 4) if rows else 0.0,
+        "incorrect_reasons": incorrect_reasons,
         "llm_requests": requests,
         "llm_requests_per_pr": round(requests / len(rows), 4) if rows else 0.0,
         "runtime_s": round(runtime, 2),
@@ -115,25 +124,34 @@ def evaluate_dataset(
 
         findings = result.review.findings if result is not None else []
         planted = case["bug"]
-        matched = (
-            any(finding_matches(finding, planted) for finding in findings)
+        location_findings = (
+            [finding for finding in findings if finding_matches_location(finding, planted)]
             if planted is not None
-            else False
+            else []
         )
-        false_positives = 0
-        if planted is not None:
-            false_positives = sum(not finding_matches(finding, planted) for finding in findings)
-        else:
-            false_positives = len(findings)
+        location_detected = bool(location_findings)
+        reason_correct = any(
+            finding_matches_reason(finding, planted) for finding in location_findings
+        )
+        false_positives = (
+            sum(not finding_matches_location(finding, planted) for finding in findings)
+            if planted is not None
+            else len(findings)
+        )
+        incorrect_reasons = sum(
+            not finding_matches_reason(finding, planted) for finding in location_findings
+        )
 
         rows.append(
             {
                 "id": case["id"],
                 "name": case["name"],
                 "buggy": planted is not None,
-                "detected": int(matched),
+                "location_detected": int(location_detected),
+                "reason_correct": int(reason_correct),
                 "expected": int(planted is not None),
                 "false_positives": false_positives,
+                "incorrect_reasons": incorrect_reasons,
                 "findings": len(findings),
                 "requests": requests,
                 "duration_s": result.duration_s if result is not None else elapsed,
