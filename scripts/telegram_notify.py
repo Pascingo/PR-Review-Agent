@@ -12,7 +12,6 @@ TELEGRAM_CHAT_ID = os.getenv("telegram_chat_id")
 
 
 def send_message(text):
-    print("CHAT_ID:", repr(TELEGRAM_CHAT_ID))
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     response = requests.post(
         url,
@@ -28,8 +27,16 @@ def send_message(text):
 
 def format_summary(pr: int, result: ReviewResult) -> str:
     counts = Counter(f.category for f in result.review.findings)
-    # -> "PR #12: 2 possible bugs, 1 risk, 1 style hint"
-
+    if not counts:
+        return f"PR #{pr}: no findings 🎉"
+    parts = []
+    if counts["bug"]:
+        parts.append(f"{counts['bug']} possible bug{'s' if counts['bug'] != 1 else ''}")
+    if counts["risk"]:
+        parts.append(f"{counts['risk']} risk{'s' if counts['risk'] != 1 else ''}")
+    if counts["style"]:
+        parts.append(f"{counts['style']} style hint{'s' if counts['style'] != 1 else ''}")
+    return f"PR #{pr}: " + ", ".join(parts)
 
 def notify_review(pr: int, result: ReviewResult) -> None:
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
