@@ -63,9 +63,36 @@ def test_finding_location_in_wrong_file_does_not_match() -> None:
 
 def test_aggregate_calculates_detection_and_noise() -> None:
     rows = [
-        {"location_detected": 1, "reason_correct": 0, "expected": 1, "false_positives": 1, "incorrect_reasons": 1, "requests": 2, "duration_s": 3.0, "buggy": True},
-        {"location_detected": 0, "reason_correct": 0, "expected": 1, "false_positives": 0, "incorrect_reasons": 0, "requests": 1, "duration_s": 1.0, "buggy": True},
-        {"location_detected": 0, "reason_correct": 0, "expected": 0, "false_positives": 2, "incorrect_reasons": 0, "requests": 1, "duration_s": 2.0, "buggy": False},
+        {
+            "location_detected": 1,
+            "reason_correct": 0,
+            "expected": 1,
+            "false_positives": 1,
+            "incorrect_reasons": 1,
+            "requests": 2,
+            "duration_s": 3.0,
+            "buggy": True,
+        },
+        {
+            "location_detected": 0,
+            "reason_correct": 0,
+            "expected": 1,
+            "false_positives": 0,
+            "incorrect_reasons": 0,
+            "requests": 1,
+            "duration_s": 1.0,
+            "buggy": True,
+        },
+        {
+            "location_detected": 0,
+            "reason_correct": 0,
+            "expected": 0,
+            "false_positives": 2,
+            "incorrect_reasons": 0,
+            "requests": 1,
+            "duration_s": 2.0,
+            "buggy": False,
+        },
     ]
     summary = aggregate(rows)
     assert summary["location_detection_rate"] == 0.5
@@ -106,7 +133,11 @@ def test_dataset_contains_buggy_and_clean_cases() -> None:
 def test_dataset_case_is_consistent(case: dict) -> None:
     # Every added line of the diff must exist in the materialized file, and
     # the planted line must point into that file.
-    added = [line[1:] for line in case["diff"].splitlines() if line.startswith("+") and not line.startswith("+++")]
+    added = [
+        line[1:]
+        for line in case["diff"].splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
     content = "\n".join(case["repo_files"].values())
     for line in added:
         assert line in content
@@ -126,7 +157,14 @@ def test_combine_runs_reports_mean_spread_and_per_case_stability() -> None:
             "llm_requests_per_pr": 2.0,
             "runtime_s_per_pr": 10.0,
         }
-        case = {"id": "a", "buggy": True, "location_detected": 1, "reason_correct": diagnosed, "false_positives": 0, "error": None}
+        case = {
+            "id": "a",
+            "buggy": True,
+            "location_detected": 1,
+            "reason_correct": diagnosed,
+            "false_positives": 0,
+            "error": None,
+        }
         return {"summary": summary, "cases": [case]}
 
     report = combine_runs([run(1, 1.0), run(0, 0.0), run(1, 1.0)])
@@ -135,7 +173,15 @@ def test_combine_runs_reports_mean_spread_and_per_case_stability() -> None:
     assert report["summary"]["spread"]["diagnosis_rate"] == {"min": 0.0, "max": 1.0}
     assert report["summary"]["repeats"] == 3
     assert report["per_case"] == [
-        {"id": "a", "buggy": True, "located": 3, "diagnosed": 2, "false_positives": 0, "errors": 0, "runs": 3}
+        {
+            "id": "a",
+            "buggy": True,
+            "located": 3,
+            "diagnosed": 2,
+            "false_positives": 0,
+            "errors": 0,
+            "runs": 3,
+        }
     ]
 
 
@@ -184,7 +230,9 @@ def flaky(*outcomes):
 
 def test_rate_limited_review_is_retried_after_waiting() -> None:
     waits: list[float] = []
-    result = review_with_retries(flaky(api_error(429), api_error(503), "review"), (15, 30, 60), waits.append)
+    result = review_with_retries(
+        flaky(api_error(429), api_error(503), "review"), (15, 30, 60), waits.append
+    )
 
     assert result == "review"
     assert waits == [15, 30]
@@ -206,9 +254,17 @@ def test_unusable_answer_is_not_retried() -> None:
 
 def test_failed_reviews_are_left_out_of_the_rates() -> None:
     def row(diagnosed: int, error: str | None = None) -> dict:
-        return {"location_detected": diagnosed, "reason_correct": diagnosed, "expected": 1,
-                "false_positives": 0, "incorrect_reasons": 0, "requests": 1,
-                "duration_s": 1.0, "buggy": True, "error": error}
+        return {
+            "location_detected": diagnosed,
+            "reason_correct": diagnosed,
+            "expected": 1,
+            "false_positives": 0,
+            "incorrect_reasons": 0,
+            "requests": 1,
+            "duration_s": 1.0,
+            "buggy": True,
+            "error": error,
+        }
 
     summary = aggregate([row(1), row(0), row(0, error="Error code: 429")])
 

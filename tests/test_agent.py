@@ -33,7 +33,9 @@ from pr_reviewer.backend.tools import SyntaxIssue
 # ------------------------------------------------------------------ helpers
 
 # A fake backend. The API key is a marker we can search for in traces.
-BACKEND = LLMBackend(name="fake", base_url="http://fake", model_name="fake-model", api_key="sk-SECRET")
+BACKEND = LLMBackend(
+    name="fake", base_url="http://fake", model_name="fake-model", api_key="sk-SECRET"
+)
 
 # A valid review, as the model would return it.
 VALID_REVIEW = json.dumps(
@@ -293,8 +295,14 @@ def test_syntax_preflight_keeps_unrelated_findings_and_summary() -> None:
     model_review = Review(
         summary="Adds an admin password.",
         findings=[
-            Finding(file="a.py", line=5, category="risk", severity="high",
-                    message="Hardcoded password", confidence=0.7),
+            Finding(
+                file="a.py",
+                line=5,
+                category="risk",
+                severity="high",
+                message="Hardcoded password",
+                confidence=0.7,
+            ),
         ],
     )
     issue = SyntaxIssue("a.py", 7, "Python syntax error (IndentationError): x")
@@ -370,7 +378,9 @@ def test_broken_tool_arguments_are_reported_to_model(repo: Path) -> None:
 
 
 def test_model_cannot_read_env_file(repo: Path) -> None:
-    _, client = run_review(repo, [wants_tool("read_file", '{"path": ".env"}'), answer(VALID_REVIEW)])
+    _, client = run_review(
+        repo, [wants_tool("read_file", '{"path": ".env"}'), answer(VALID_REVIEW)]
+    )
 
     tool_message = client.requests[1]["messages"][-1]
     assert "not allowed" in tool_message["content"]

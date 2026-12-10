@@ -1,9 +1,10 @@
 import os
-from collections import Counter        
+from collections import Counter
+
 import requests
 from dotenv import load_dotenv
 
-from pr_reviewer.backend.models import ReviewResult 
+from pr_reviewer.backend.models import ReviewResult
 
 load_dotenv()  # searches and loads .env
 
@@ -24,7 +25,6 @@ def send_message(text):
     return response.json()
 
 
-
 def format_summary(pr: int, result: ReviewResult) -> str:
     counts = Counter(f.category for f in result.review.findings)
     if not counts:
@@ -38,6 +38,7 @@ def format_summary(pr: int, result: ReviewResult) -> str:
         parts.append(f"{counts['style']} style hint{'s' if counts['style'] != 1 else ''}")
     return f"PR #{pr}: " + ", ".join(parts)
 
+
 def notify_review(pr: int, result: ReviewResult) -> None:
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         print("Telegram not configured, skipping.")
@@ -46,4 +47,3 @@ def notify_review(pr: int, result: ReviewResult) -> None:
         send_message(format_summary(pr, result))
     except requests.RequestException as e:
         print(f"Telegram notification failed: {e}")  # Review ist trotzdem gepostet
-

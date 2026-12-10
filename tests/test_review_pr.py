@@ -157,8 +157,12 @@ def test_failed_posting_is_not_tried_again(posted, waits, monkeypatch):
 
 @pytest.mark.parametrize(
     "body",
-    [[{"error": {"message": "Quota reached"}}], {"error": {"message": "Quota reached"}},
-     {"message": "Quota reached"}, "Quota reached"],
+    [
+        [{"error": {"message": "Quota reached"}}],
+        {"error": {"message": "Quota reached"}},
+        {"message": "Quota reached"},
+        "Quota reached",
+    ],
 )
 def test_error_shows_the_providers_message(body):
     assert "Quota reached" in review_pr.error_details(llm_error(429, body))

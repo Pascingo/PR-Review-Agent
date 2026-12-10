@@ -1,13 +1,14 @@
-""" Configurable connection to any OpenAI-compatible LLM provider.
+"""Configurable connection to any OpenAI-compatible LLM provider.
 
 The same code talks to Google (Gemini/Gemma), a local llama.cpp server or any other
-provider that offers an OpenAI-compatible API. Switching models means changing 
+provider that offers an OpenAI-compatible API. Switching models means changing
 configuration, not code. This is the main entry point for all LLM calls."""
 
 import os
 from dataclasses import dataclass
-from dotenv import load_dotenv
+
 import openai
+from dotenv import load_dotenv
 
 # Known providers: name -> (base URL, environment variable holding the API key).
 # The key itself is never stored in code; it is read from the environment

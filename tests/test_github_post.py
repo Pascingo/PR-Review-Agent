@@ -52,8 +52,14 @@ def test_arguments_sent_to_github():
     assert github.calls[0] == (review_tool, {"method": "create", **TARGET})
     assert github.calls[1] == (
         "add_comment_to_pending_review",
-        {**TARGET, "path": "a.py", "line": 1, "side": "RIGHT",
-         "subjectType": "LINE", "body": "first"},
+        {
+            **TARGET,
+            "path": "a.py",
+            "line": 1,
+            "side": "RIGHT",
+            "subjectType": "LINE",
+            "body": "first",
+        },
     )
     assert github.calls[-1] == (
         review_tool,
