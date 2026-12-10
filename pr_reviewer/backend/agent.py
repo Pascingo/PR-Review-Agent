@@ -58,6 +58,14 @@ class ReviewError(Exception):
     """The review could not be completed (API failure or unusable answer)."""
 
 
+def is_temporary(error: ReviewError) -> bool:
+    """True if trying again later may help: busy (5xx), rate limit (429), no connection."""
+    cause = error.__cause__
+    if isinstance(cause, openai.APIStatusError):
+        return cause.status_code == 429 or cause.status_code >= 500
+    return isinstance(cause, openai.APIConnectionError)
+
+
 @dataclass(frozen=True)
 class AgentConfig:
     """Settings for one review run. The defaults are meant for normal use."""

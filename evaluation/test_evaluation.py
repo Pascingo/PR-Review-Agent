@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx2
+import openai
 import pytest
 from pytest import approx
 
@@ -15,7 +17,9 @@ from evaluation.evaluate import (
     finding_matches_location,
     finding_matches_reason,
     materialize_repo,
+    review_with_retries,
 )
+from pr_reviewer.backend.agent import ReviewError
 from pr_reviewer.backend.models import Category, Finding, Severity
 
 
@@ -153,3 +157,63 @@ def test_materialized_repo_contains_expected_file() -> None:
         assert (Path(repo.name) / "src" / "app.py").read_text() == "print('ok')\n"
     finally:
         repo.cleanup()
+
+
+def api_error(status: int) -> ReviewError:
+    request = httpx2.Request("POST", "http://test")
+    cause = openai.APIStatusError(
+        f"Error code: {status}", response=httpx2.Response(status, request=request), body=None
+    )
+    error = ReviewError(f"LLM API call failed: {cause}")
+    error.__cause__ = cause
+    return error
+
+
+def flaky(*outcomes):
+    """A review function that raises or returns the given outcomes in turn."""
+    remaining = list(outcomes)
+
+    def run():
+        outcome = remaining.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return run
+
+
+def test_rate_limited_review_is_retried_after_waiting() -> None:
+    waits: list[float] = []
+    result = review_with_retries(flaky(api_error(429), api_error(503), "review"), (15, 30, 60), waits.append)
+
+    assert result == "review"
+    assert waits == [15, 30]
+
+
+def test_retries_stop_after_the_last_wait() -> None:
+    waits: list[float] = []
+    with pytest.raises(ReviewError, match="429"):
+        review_with_retries(flaky(*[api_error(429)] * 3), (15, 30), waits.append)
+    assert waits == [15, 30]
+
+
+def test_unusable_answer_is_not_retried() -> None:
+    waits: list[float] = []
+    with pytest.raises(ReviewError):
+        review_with_retries(flaky(ReviewError("no valid review"), "review"), (15,), waits.append)
+    assert waits == []
+
+
+def test_failed_reviews_are_left_out_of_the_rates() -> None:
+    def row(diagnosed: int, error: str | None = None) -> dict:
+        return {"location_detected": diagnosed, "reason_correct": diagnosed, "expected": 1,
+                "false_positives": 0, "incorrect_reasons": 0, "requests": 1,
+                "duration_s": 1.0, "buggy": True, "error": error}
+
+    summary = aggregate([row(1), row(0), row(0, error="Error code: 429")])
+
+    assert summary["diagnosis_rate"] == 0.5  # 1 of 2 completed, not 1 of 3
+    assert summary["errors"] == 1
+    assert summary["completed"] == 2
+    assert summary["cases"] == 3
+    assert summary["llm_requests"] == 3  # failed attempts still cost requests

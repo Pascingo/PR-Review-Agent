@@ -7,19 +7,31 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from dotenv import load_dotenv
 
-from pr_reviewer.backend.agent import AgentConfig, ReviewError, review
+from pr_reviewer.backend.agent import AgentConfig, ReviewError, is_temporary, review
 from pr_reviewer.backend.llm_backend import LLMBackend
 from pr_reviewer.backend.models import Finding, ReviewResult
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DATASET = ROOT / "dataset.json"
+
+# Seconds to wait before retrying a case whose review failed temporarily
+# (429 rate limit, 5xx busy, no connection). At most ~2 minutes per case: long
+# enough for a per-minute quota to recover, short enough that an exhausted
+# daily quota ends the run instead of hanging it. A case that still fails is
+# recorded as an error and left out of the rates.
+RETRY_WAITS_S = (15, 30, 60)
+# Pause between cases, so a run spreads its requests over time instead of
+# hitting the per-minute limit in bursts.
+DEFAULT_DELAY_S = 2.0
 
 
 class _CountingClient:
@@ -63,20 +75,29 @@ def finding_matches_category(finding: Finding, planted: dict[str, Any]) -> bool:
 
 
 def aggregate(results: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    """Calculate aggregate evaluation metrics."""
-    rows = list(results)
+    """Calculate aggregate evaluation metrics.
+
+    Reviews that failed (e.g. still rate-limited after all retries) are left
+    out of the quality rates: they say nothing about the agent, and counting
+    them as misses would make results depend on how busy the API was. They
+    are reported as "errors"; requests and runtime still include them.
+    """
+    all_rows = list(results)
+    rows = [row for row in all_rows if not row.get("error")]
     located = sum(row["location_detected"] for row in rows)
     diagnosed = sum(row["reason_correct"] for row in rows)
     categorized = sum(row.get("category_correct", 0) for row in rows)
     expected = sum(row["expected"] for row in rows)
     false_positives = sum(row["false_positives"] for row in rows)
     incorrect_reasons = sum(row["incorrect_reasons"] for row in rows)
-    requests = sum(row["requests"] for row in rows)
-    runtime = sum(row["duration_s"] for row in rows)
+    requests = sum(row["requests"] for row in all_rows)
+    runtime = sum(row["duration_s"] for row in all_rows)
     return {
-        "cases": len(rows),
-        "buggy_cases": sum(row["buggy"] for row in rows),
-        "clean_cases": sum(not row["buggy"] for row in rows),
+        "cases": len(all_rows),
+        "completed": len(rows),
+        "errors": len(all_rows) - len(rows),
+        "buggy_cases": sum(row["buggy"] for row in all_rows),
+        "clean_cases": sum(not row["buggy"] for row in all_rows),
         "bugs_located": located,
         "bugs_diagnosed": diagnosed,
         "bugs_expected": expected,
@@ -87,9 +108,9 @@ def aggregate(results: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "false_positives_per_pr": round(false_positives / len(rows), 4) if rows else 0.0,
         "incorrect_reasons": incorrect_reasons,
         "llm_requests": requests,
-        "llm_requests_per_pr": round(requests / len(rows), 4) if rows else 0.0,
+        "llm_requests_per_pr": round(requests / len(all_rows), 4) if all_rows else 0.0,
         "runtime_s": round(runtime, 2),
-        "runtime_s_per_pr": round(runtime / len(rows), 2) if rows else 0.0,
+        "runtime_s_per_pr": round(runtime / len(all_rows), 2) if all_rows else 0.0,
     }
 
 
@@ -104,16 +125,44 @@ def materialize_repo(repo_files: dict[str, str]) -> tempfile.TemporaryDirectory[
     return temp
 
 
+def review_with_retries(
+    run_review: Callable[[], ReviewResult],
+    waits_s: Iterable[float] = RETRY_WAITS_S,
+    sleep: Callable[[float], None] = time.sleep,
+) -> ReviewResult:
+    """Run one review; on a temporary API failure, wait and try again.
+
+    Non-temporary errors (an unusable answer) are raised at once. After the
+    last wait, the last error is raised.
+    """
+    for wait_s in [*waits_s, None]:
+        try:
+            return run_review()
+        except ReviewError as error:
+            if wait_s is None or not is_temporary(error):
+                raise
+            print(f"  temporary API error, retrying in {wait_s:.0f} s: {error}", flush=True)
+            sleep(wait_s)
+    raise AssertionError("unreachable")
+
+
 def evaluate_dataset(
     dataset: list[dict[str, Any]],
     backend: LLMBackend,
     use_tools: bool,
     trace_dir: Path,
+    delay_s: float = 0.0,
+    retry_waits_s: Iterable[float] = RETRY_WAITS_S,
 ) -> dict[str, Any]:
     """Run all cases against one model/tools configuration."""
     rows: list[dict[str, Any]] = []
+    # The agent client's own quick retries also count towards the rate
+    # limit; our slower retries above replace them.
+    backend = replace(backend, max_retries=1)
 
-    for case in dataset:
+    for position, case in enumerate(dataset):
+        if position and delay_s:
+            time.sleep(delay_s)
         repo = materialize_repo(case["repo_files"])
         case_traces = trace_dir / case["id"]
         result: ReviewResult | None = None
@@ -121,12 +170,16 @@ def evaluate_dataset(
         counted_client = _CountingClient(backend.get_client())
         started = time.perf_counter()
         try:
-            result = review(
-                case["diff"],
-                Path(repo.name),
-                backend,
-                AgentConfig(use_tools=use_tools, trace_dir=case_traces),
-                client=counted_client,
+            result = review_with_retries(
+                partial(
+                    review,
+                    case["diff"],
+                    Path(repo.name),
+                    backend,
+                    AgentConfig(use_tools=use_tools, trace_dir=case_traces),
+                    client=counted_client,
+                ),
+                retry_waits_s,
             )
         except ReviewError as exc:
             error = str(exc)
@@ -205,6 +258,7 @@ def evaluate_repeated(
     use_tools: bool,
     trace_dir: Path,
     repeats: int,
+    delay_s: float = DEFAULT_DELAY_S,
 ) -> dict[str, Any]:
     """Run the whole dataset `repeats` times and summarise the spread.
 
@@ -214,7 +268,9 @@ def evaluate_repeated(
     "spread"; "per_case" shows how often each case was located/diagnosed.
     """
     runs = [
-        evaluate_dataset(dataset, backend, use_tools, trace_dir / f"run-{index + 1}")
+        evaluate_dataset(
+            dataset, backend, use_tools, trace_dir / f"run-{index + 1}", delay_s
+        )
         for index in range(repeats)
     ]
     return combine_runs(runs)
@@ -229,20 +285,23 @@ def combine_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
         summary[metric] = round(sum(values) / len(values), 4)
         spread[metric] = {"min": min(values), "max": max(values)}
     summary["repeats"] = len(runs)
+    summary["errors"] = sum(run["summary"].get("errors", 0) for run in runs)
     summary["spread"] = spread
 
     per_case = []
     for index, case in enumerate(runs[0]["cases"]):
         rows = [run["cases"][index] for run in runs]
+        completed = [row for row in rows if not row["error"]]
         per_case.append(
             {
                 "id": case["id"],
                 "buggy": case["buggy"],
-                "located": sum(row["location_detected"] for row in rows),
-                "diagnosed": sum(row["reason_correct"] for row in rows),
-                "false_positives": sum(row["false_positives"] for row in rows),
-                "errors": sum(row["error"] is not None for row in rows),
-                "runs": len(rows),
+                "located": sum(row["location_detected"] for row in completed),
+                "diagnosed": sum(row["reason_correct"] for row in completed),
+                "false_positives": sum(row["false_positives"] for row in completed),
+                "errors": len(rows) - len(completed),
+                # Out of how many completed reviews "located"/"diagnosed" count.
+                "runs": len(completed),
             }
         )
     return {"summary": summary, "per_case": per_case, "runs": runs}
@@ -260,6 +319,12 @@ def parse_args() -> argparse.Namespace:
     parser.set_defaults(use_tools=True)
     parser.add_argument("--trace-dir", type=Path, default=ROOT / "traces")
     parser.add_argument("--output", type=Path, default=ROOT / "results" / "latest.json")
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=DEFAULT_DELAY_S,
+        help=f"seconds to pause between cases (default {DEFAULT_DELAY_S:g})",
+    )
     parser.add_argument(
         "--repeat",
         type=int,
@@ -295,7 +360,7 @@ def main() -> None:
     if args.repeat < 1:
         raise SystemExit("--repeat must be at least 1.")
     report = evaluate_repeated(
-        dataset, backend, args.use_tools, args.trace_dir, args.repeat
+        dataset, backend, args.use_tools, args.trace_dir, args.repeat, args.delay
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -307,6 +372,11 @@ def main() -> None:
     ]
     if unstable:
         print(f"Diagnosed in some runs but not all: {', '.join(unstable)}")
+    if report["summary"]["errors"]:
+        print(
+            f"{report['summary']['errors']} review(s) failed even after retries "
+            "and are left out of the rates (see 'error' per case)."
+        )
 
 
 if __name__ == "__main__":

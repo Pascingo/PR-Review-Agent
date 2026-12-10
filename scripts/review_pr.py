@@ -22,10 +22,9 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-import openai
 from dotenv import load_dotenv
 
-from pr_reviewer.backend.agent import AgentConfig, ReviewError, review
+from pr_reviewer.backend.agent import AgentConfig, ReviewError, is_temporary, review
 from pr_reviewer.backend.llm_backend import LLMBackend, backend_from_env
 from pr_reviewer.backend.models import ReviewResult
 from pr_reviewer.github.comments import ReviewDraft, build_review
@@ -66,14 +65,6 @@ def show(draft: ReviewDraft) -> None:
     for comment in draft.comments:
         print(f"--- Comment on {comment.path}, line {comment.line} ---\n{comment.body}\n")
     print(f"--- Summary ---\n{draft.summary}\n")
-
-
-def is_temporary(error: ReviewError) -> bool:
-    """True if trying again later may help: busy (5xx), rate limit (429), no connection."""
-    cause = error.__cause__
-    if isinstance(cause, openai.APIStatusError):
-        return cause.status_code == 429 or cause.status_code >= 500
-    return isinstance(cause, openai.APIConnectionError)
 
 
 def error_details(error: ReviewError) -> str:
