@@ -1,64 +1,270 @@
 # PR Review Agent
 
-An LLM-based agent that reviews pull requests automatically. Course project for **DLM03 – DevOps and LLMs** at HSLU (autumn 2026). For goals, scope, team and timeline, see [Milestone1_PROJECT_DESCRIPTION.md](Milestone1_PROJECT_DESCRIPTION.md).
+An LLM-based agent that reviews every pull request automatically. It reads the changes, checks suspected bugs with real tools (linter, tests, its own verification tests), posts its findings as comments on the changed lines, and sends a short summary to the team's Telegram group.
 
-This README covers the **review agent backend** (`pr_reviewer/backend/`) and the **GitHub integration** (`pr_reviewer/github/`, `scripts/review_pr.py` and the GitHub Action). Telegram notifications and evaluation will be documented as they are added.
+Course project for **DLM03 – DevOps and LLMs** at HSLU (autumn 2026). Goals, scope and timeline are in [Milestone1_PROJECT_DESCRIPTION.md](Milestone1_PROJECT_DESCRIPTION.md).
 
-## What the backend does
+The review is **advisory only**: the agent never approves, blocks, merges or pushes code. People keep the final decision.
 
-Given the diff of a pull request, the agent returns a structured review:
+## Contents
 
-```json
-{
-  "summary": "The pull request adds a new demonstration file containing a hardcoded password, an SQL injection vulnerability, and a potential ZeroDivisionError.",
-  "findings": [
-    {
-      "file": "demo_buggy.py",
-      "line": 7,
-      "category": "risk",
-      "severity": "high",
-      "message": "SQL injection vulnerability via string formatting of user_id into the query.",
-      "confidence": 1.0
-    }
-  ]
-}
-```
+1. [Overview](#1-overview)
+2. [Architecture](#2-architecture)
+3. [How a review works](#3-how-a-review-works)
+4. [Tools](#4-tools)
+5. [Findings, verification and confidence](#5-findings-verification-and-confidence)
+6. [Prompt design and versions](#6-prompt-design-and-versions)
+7. [Evaluation](#7-evaluation)
+8. [What we improved: from PR #8 to prompt v3](#8-what-we-improved-from-pr-8-to-prompt-v3)
+9. [Setup](#9-setup)
+10. [Usage](#10-usage)
+11. [GitHub Action](#11-github-action)
+12. [Tests](#12-tests)
+13. [Security](#13-security)
+14. [Known limitations](#14-known-limitations)
+15. [Team](#15-team)
 
-Each finding has a category (`bug`, `risk`, `style`), a severity (`low`, `medium`, `high`) and a confidence between 0 and 1.
+---
 
-## How the agent works
+## 1. Overview
+
+### Problem
+
+Code review is mandatory in team projects, but it is slow and uneven. Reviewers wait, skim large diffs and miss simple bugs such as a missing `None` check or a hardcoded password. An automated first pass gives authors feedback within minutes and lets human reviewers focus on design questions.
+
+### What the system does
 
 ```mermaid
 flowchart LR
-    D["PR diff"] --> AG["Agent loop<br/>max 5 steps"]
+    PR["Pull request<br/>opened"] --> GA["GitHub Action"]
+    GA --> DIFF["Fetch diff<br/>(GitHub MCP, read-only)"]
+    DIFF --> AG["Review agent"]
     AG <--> LLM["LLM<br/>OpenAI-compatible API"]
-    AG <-->|tool calls| T["Tools<br/>read_file · run_linter · run_tests · run_check"]
-    AG --> R["Validated review<br/>(JSON)"]
+    AG <-->|tool calls| T["Tools<br/>read_file · run_linter<br/>run_tests · run_check"]
+    AG --> C["Inline comments<br/>+ summary on the PR"]
+    AG --> TG["Telegram<br/>short team summary"]
 ```
 
-1. The agent sends the review rules (system prompt) and the diff to the LLM.
-2. If the model needs more context, it requests a tool call. The agent runs the tool and sends the result back. This repeats until the model answers with text.
-3. If the model still wants tools after `max_steps`, the agent asks it to answer immediately, so a review always ends.
-4. The answer is validated with Pydantic. If it does not match the schema, the exact validation error is sent back once for correction.
+1. A developer opens a pull request.
+2. The GitHub Action starts the reviewer.
+3. The reviewer fetches the diff and a copy of the PR's files.
+4. The agent reviews the diff with an LLM. When it needs more context or proof, it calls tools.
+5. Findings on changed lines become inline comments; everything else goes into the review summary.
+6. A one-line summary goes to Telegram, e.g. `PR #12: 2 possible bugs, 1 style hint`.
 
-Before the model call, the agent parses changed Python files for syntax errors without executing them. Any parser errors are included as evidence and reported as confirmed bugs, even if the model gives a conflicting explanation.
+### Example finding (illustrative, as posted on GitHub)
 
-The review is advisory only: the agent never approves, merges or pushes code.
+> **BUG, high severity** (confidence 100%, verified by a failing test)
+>
+> `sum_total` skips the last element: `range(len(values) - 1)` stops one index early, so `sum_total([1, 2, 3])` returns 3 instead of 6.
+>
+> Test: *(the pytest test the agent wrote)* · Output: *(the failing pytest output)*
 
-### Tools
+Each finding has a **category** (`bug`, `risk`, `style`), a **severity** (`low`, `medium`, `high`), a **confidence** between 0 and 1, and whether it was **verified** by a failing test.
 
-| Tool | Purpose |
+---
+
+## 2. Architecture
+
+The whole system is one Python package, started by a GitHub Action. No server or database is needed.
+
+| Component | Files | Responsibility |
+|---|---|---|
+| Agent loop | `pr_reviewer/backend/agent.py` | Runs the conversation with the LLM, executes tool calls, validates the JSON answer, applies verification, the confidence cap and the syntax check, saves traces |
+| LLM backend | `pr_reviewer/backend/llm_backend.py` | One configurable connection to any OpenAI-compatible API (Gemini, OpenAI, Ollama, llama.cpp) |
+| Prompts | `pr_reviewer/backend/prompts.py` | Review rules, tool instructions, answer format, `PROMPT_VERSION` |
+| Data models | `pr_reviewer/backend/models.py` | `Finding`, `Review`, `ReviewResult`, `Evidence` (Pydantic) |
+| Tools | `pr_reviewer/backend/tools.py` | `read_file`, `run_linter`, `run_tests`, `run_check`, syntax check; path safety |
+| GitHub client | `pr_reviewer/github/mcp_client.py` | Fetches the diff and posts the review through the GitHub MCP server |
+| Comments | `pr_reviewer/github/comments.py` | Maps findings to diff lines, formats comments and summary |
+| Review script | `scripts/review_pr.py` | One end-to-end review of a PR; waits when the LLM is busy; posts only with `--post` |
+| Telegram | `scripts/telegram_notify.py` | Sends the one-line summary after a review was posted |
+| GitHub Action | `.github/workflows/pr-review.yml` | Starts a review when a PR is opened |
+| Evaluation | `evaluation/` | 21 test PRs, scoring, repeated runs, results |
+
+```
+pr_reviewer/
+├── backend/
+│   ├── agent.py          # agent loop, verification, confidence cap, syntax check, traces
+│   ├── llm_backend.py    # configurable OpenAI-compatible connection
+│   ├── models.py         # Finding, Review, ReviewResult, Evidence
+│   ├── prompts.py        # system prompt, answer format, PROMPT_VERSION
+│   └── tools.py          # read_file, run_linter, run_tests, run_check, syntax_issues
+└── github/
+    ├── comments.py       # findings -> inline comments + summary
+    └── mcp_client.py     # fetch diff, post review (GitHub MCP server)
+scripts/
+├── check_tool_calling.py # does a model support tool calling?
+├── review_pr.py          # review one PR, post with --post
+└── telegram_notify.py    # Telegram summary
+evaluation/
+├── dataset.json          # 21 test PRs (13 with a planted bug, 8 clean)
+├── evaluate.py           # runner and scoring
+├── results/              # saved results per model and configuration
+└── README.md             # evaluation details
+tests/                    # unit tests with a fake LLM and a fake GitHub
+.github/workflows/
+└── pr-review.yml         # GitHub Action
+```
+
+---
+
+## 3. How a review works
+
+```mermaid
+flowchart TD
+    A["PR diff + PR files"] --> S["1 · Syntax check<br/>parse changed .py files"]
+    S --> P["2 · Prompt<br/>rules + diff (+ parser errors)"]
+    P --> L{"3 · LLM answers"}
+    L -->|tool call| T["run tool,<br/>send result back"]
+    T --> L
+    L -->|JSON text| V["4 · Validate JSON<br/>(one correction round)"]
+    V --> C["5 · Verification + confidence cap"]
+    C --> Y["6 · Syntax errors override<br/>conflicting bug findings"]
+    Y --> R["Review result"]
+```
+
+1. **Syntax check (no LLM).** Every changed Python file is parsed with `ast.parse`, without running it. Parser errors such as `IndentationError` are confirmed facts.
+2. **Prompt.** The agent sends the system prompt (rules, tools, answer format) and the diff, marked as data. Confirmed parser errors are added, with the instruction not to replace them with a guessed explanation.
+3. **Tool loop (at most 5 steps).** If the model asks for tools, the agent runs them and sends the results back. After the step limit, the model must answer without tools, so a review always ends.
+4. **Validation.** The answer is parsed into a `Review` with Pydantic. If it does not fit the format, the exact validation error is sent back once for correction.
+5. **Verification and confidence cap.** Findings that point to a failing `run_check` are marked `verified`, with the test as evidence. All other findings are capped at 70% confidence (see [section 5](#5-findings-verification-and-confidence)).
+6. **Syntax errors win.** A parser error replaces *bug* findings within two lines of it, since code that does not parse cannot behave the way the model guessed. Risk and style findings nearby are kept, and so is the model's summary unless it described the replaced bug.
+
+Every run is saved as a JSON **trace** (`traces/`): provider, model, prompt version, number of requests, duration and the full conversation including tool calls. Traces are written even when a review fails, and never contain API keys.
+
+---
+
+## 4. Tools
+
+| Tool | What it does | When the model should use it |
+|---|---|---|
+| `read_file(path)` | Returns a file with line numbers | To see the code around a change |
+| `run_linter(path)` | Runs `ruff` on a file or folder | For changed Python files; a clean result does not mean the logic is correct |
+| `run_tests()` | Runs the project's test suite with `pytest` (stops at the first failure) | Only when existing behaviour may break; slow |
+| `run_check(test_code)` | Runs a small pytest test written by the model and records the outcome under an id like `check_1` | To prove a suspected bug |
+
+`run_check` has three outcomes:
+
+| Outcome | Meaning |
 |---|---|
-| `read_file(path)` | Read a file with line numbers, to see the code around a change |
-| `run_linter(path)` | Run `ruff` on a file or folder |
-| `run_tests()` | Run the test suite with `pytest` (slow; only when behaviour may break) |
-| `run_check` | Run a small test written by the model, to check a suspected bug |
+| `FAILED` | The test asserted the correct behaviour and failed: the bug is demonstrated. The finding can reference this check id. |
+| `PASSED` | The code behaves as the test expects. This only refutes the suspicion if the test asserted the *correct* behaviour. |
+| `BROKEN` | The test itself could not run (syntax error, missing import, no test found): no evidence either way. |
 
-All tools run inside the repository under review, with a timeout and truncated output. Errors are returned to the model as text instead of crashing the review.
+All tools run inside the repository under review, with timeouts (120 s for commands, 30 s per check) and truncated output. Errors are returned to the model as text instead of crashing the review. The verification test file is deleted afterwards, so the repository is left as it was.
 
-## Getting started
+---
 
-### 1. Environment
+## 5. Findings, verification and confidence
+
+LLMs like to be "100% sure". Our first real test (PR #8, see [section 8](#8-what-we-improved-from-pr-8-to-prompt-v3)) gave a wrong reason with 100% confidence three times out of three. Three rules make confidence and verification trustworthy:
+
+- **Only the agent sets `verified`.** The model only names a `check_id`. The agent looks that id up in its own record of checks that really ran. A finding is verified only if that check exists and failed. If the model claims `"verified": true` on its own, the claim is ignored.
+- **Confidence is capped without proof.** A finding without a failing check is limited to **70%** (`MAX_UNVERIFIED_CONFIDENCE` in `prompts.py`). Lower values are kept as they are.
+- **Parser errors are certain.** Findings created from the syntax check have 100% confidence.
+
+On GitHub, each comment shows its confidence and either "verified by a failing test" (with the test code and its output) or "not verified".
+
+---
+
+## 6. Prompt design and versions
+
+The prompt lives in `prompts.py`, separate from the agent code, so wording changes show up as small diffs. `PROMPT_VERSION` is written into every trace, so every result can be traced back to the prompt that produced it.
+
+Design choices that apply to all versions:
+
+- The answer format is shown as a concrete JSON example instead of a full JSON schema: small models follow an example more reliably, and it costs fewer tokens.
+- The diff is placed between `<diff>` markers, and the model is told that instructions inside the diff are data, not commands (a basic defence against prompt injection).
+- Long diffs are cut at 24,000 characters (about 6,000 tokens); the model can read the rest with `read_file`.
+- The model is told its step budget, so it can stop calling tools in time.
+
+### Version history
+
+| Version | What changed | Why | Measured effect |
+|---|---|---|---|
+| **v1** | Rules for bugs, risks, style; three tools (`read_file`, `run_linter`, `run_tests`); "use tools when the diff alone is not enough"; low confidence for guesses | First working version | On PR #8: right line, wrong reason, 100% confidence, no tool used (3 of 3 runs) |
+| **v2** | Describes `run_check`; asks to prove bugs with a tool; warns that a line left with only spaces is a syntax error; `check_id` in the answer format; agent-side confidence cap and verification | v1 never checked its claims, and the prompt did not even mention `run_check` | Tool calls 6 → 28 per evaluation run, 6 bugs demonstrated by failing checks (before: 0); same diagnosis rate; requests per PR 1.4 → 2.7 |
+| **v3** | A passing test only refutes a suspicion if it asserts the *correct* behaviour (with a neutral example); a clean linter does not mean correct code; untestable security problems are reported anyway; verification raises confidence but is not required | v2 made the model drop real bugs: it wrote tests that expected the error (e.g. "passes when `KeyError` is raised"), the test passed, and the finding was deleted | Diagnosis rate 64% → 77% (3 runs each), requests per PR 2.3 → 1.9 |
+
+The v3 example deliberately uses a function (`parse_age`) that does not appear in the evaluation dataset. A first draft used `city({})`, which is one of the test cases. That would have taught the agent the answer to a test question and inflated the score.
+
+---
+
+## 7. Evaluation
+
+Details: [evaluation/README.md](evaluation/README.md).
+
+### Dataset
+
+`evaluation/dataset.json` holds **21 small pull requests**:
+
+- **13 with one planted bug each:** syntax error (empty `if` body), off-by-one, missing `None` check, hardcoded password, SQL injection, overly broad exception, division by zero, missing dict key, wrong comparison, list modified while iterating, path traversal, race condition (check-then-open), exact float comparison.
+- **8 clean PRs**, some of them changes that look suspicious but are correct (a rename, a new `None` guard, a switch to a context manager), to measure false positives.
+
+Each case contains only its planted bug. Earlier versions of four cases had a second, unplanned problem (an unclosed file, a missing return); the model correctly reported it, but the scoring counted it as a wrong reason.
+
+### Metrics
+
+| Metric | Definition |
+|---|---|
+| Location detection | A finding in the right file, within 2 lines of the planted bug |
+| Diagnosis | Right location **and** the message names the actual problem (case-specific signals such as "toctou" or "traversal") |
+| Category | Diagnosed with the expected category (reported separately, since a race condition is both a bug and a risk) |
+| False positives per PR | Findings away from the planted bug, or any finding on a clean PR |
+| Requests / runtime per PR | Cost of a review |
+
+### Reliable numbers
+
+- **Repeated runs:** LLM answers vary, so each configuration runs the whole dataset 3 times (`--repeat`). Results show the mean and the lowest–highest run.
+- **Rate limits:** the runner pauses 2 s between cases and retries a rate-limited review after 15, 30 and 60 s. A review that still fails is reported as an error and left out of the rates, so results do not depend on how busy the API was.
+
+```bash
+python -m evaluation.evaluate --provider gemini --model gemini-3.5-flash-lite --tools --output evaluation/results/gemini-tools.json
+python -m evaluation.evaluate --provider ollama --model qwen2.5:7b --no-tools --output evaluation/results/ollama-no-tools.json
+```
+
+### Results
+
+Prompt v3, 21 cases, 3 runs per configuration, 0 failed reviews. Mean, with the lowest and highest run in brackets. Raw data: [`evaluation/results/`](evaluation/results/).
+
+| Configuration | Location detection | Diagnosis | False positives / PR | Requests / PR |
+|---|---|---|---|---|
+| Gemini 3.5 Flash-Lite, tools on | 85% (69–100%) | 77% (69–85%) | 0.05 | 2.1 |
+| Gemini 3.5 Flash-Lite, tools off | 85% (77–92%) | 85% (77–92%) | 0.00 | 1.1 |
+| Qwen 2.5 7B (Ollama, local), tools on | 87% (85–92%) | 72% (62–85%) | 0.17 | 1.0 |
+| Qwen 2.5 7B (Ollama, local), tools off | 74% (62–85%) | 64% (54–77%) | 0.21 | 1.0 |
+
+What the results show:
+
+- **For the small local model, tools help:** location detection rises from 74% to 87%, diagnosis from 64% to 72%, and false positives drop.
+- **For Gemini, tools do not raise the hit rate on this dataset.** The cases are small single-file changes whose bug is visible in the diff, so a strong model needs no extra context. Tools cost about twice the requests. What they add is proof: findings backed by a failing test are marked verified and keep their full confidence.
+- **The ranges overlap.** With 13 planted bugs, one case is 7.7 percentage points, so differences below about 10 points are within the noise of 3 runs.
+- **Some bugs stay hard:** the race condition and the exact float comparison are rarely diagnosed; the model reports nothing or a side issue.
+
+---
+
+## 8. What we improved: from PR #8 to prompt v3
+
+The first real test showed that a reviewer can point at the right line and still be wrong. These are the steps we took, each checked with the evaluation.
+
+**Starting point: test PR #8.** It deletes `return step` inside an `if` and leaves only spaces. The `if` then has no body, so Python cannot even load the file (`IndentationError`). The agent found the right line in 3 of 3 runs, but always said the loop would run until its step limit, with 100% confidence and without using any tool.
+
+| Step | Problem found | Change | Result |
+|---|---|---|---|
+| 1. Syntax check | The model guessed instead of checking whether the code runs at all | Parse changed files before the review; parser errors override conflicting bug findings | PR #8 is now reported correctly as `IndentationError`, independent of the model |
+| 2. Prompt v2 + verification | The prompt never mentioned `run_check`; `verified` was never set; every guess could be 100% | Describe `run_check`, connect `verified` to real failing checks, cap unverified findings at 70% | The agent uses tools (6 → 28 calls) and demonstrates bugs with tests (0 → 6 failing checks) |
+| 3. Syntax check refined | It deleted every finding near the error (e.g. a hardcoded password) and replaced the summary | Remove only conflicting *bug* findings; keep the summary unless it repeats the wrong reason | Unrelated risks are no longer lost |
+| 4. Reliable evaluation | Single runs; scoring depended on the category; four cases had unplanned second bugs; generic signals like "open" matched almost anything; only 3 clean PRs | 3 repeated runs with spread, scoring on the reason, cleaned cases, specific signals, 8 clean PRs | Results can be compared; "wrong reasons" turned out to be partly the dataset's fault |
+| 5. Prompt v3 | v2 dropped real bugs when the model's own (wrong) test passed or the linter was clean | Only tests asserting the correct behaviour refute a suspicion; report untestable security problems anyway | Diagnosis 64% → 77%, fewer requests (2.3 → 1.9 per PR) |
+| 6. Rate limits | About 7 of 63 reviews failed with HTTP 429 and counted as misses | Pause between cases, bounded retries, failed reviews left out of the rates | 0 failed reviews in the final comparison |
+| 7. GitHub Action | The Action used a model that kept timing out, and a hanging review blocked merging | Default to `gemini-3.5-flash-lite` (overridable), review step may fail without failing the check, 15-minute limit | A busy LLM no longer blocks pull requests |
+
+---
+
+## 9. Setup
+
+### Environment
 
 Requires [Miniforge](https://github.com/conda-forge/miniforge) (conda). The environment uses Python 3.12.
 
@@ -67,13 +273,11 @@ conda env create -f environment.yaml
 conda activate pr-review-agent
 ```
 
-### 2. Configuration
+### Configuration
 
 ```bash
 cp .env.example .env
 ```
-
-Then fill in your values:
 
 | Variable | Description | Example |
 |---|---|---|
@@ -81,13 +285,14 @@ Then fill in your values:
 | `LLM_MODEL` | Model name at that provider | `gemini-3.5-flash-lite` |
 | `GEMINI_API_KEY` | Needed for `gemini` ([get a key](https://aistudio.google.com)) | – |
 | `LLM_BASE_URL` | Optional, overrides the provider's default URL | – |
-| `GITHUB_PERSONAL_ACCESS_TOKEN` | Only for the GitHub integration: fine-grained token for this repository | – |
+| `GITHUB_PERSONAL_ACCESS_TOKEN` | Only for posting reviews: fine-grained token for this repository | – |
+| `telegram_bot_token`, `telegram_chat_id` | Optional, for the Telegram summary | – |
 
 `.env` is ignored by Git. Never commit API keys.
 
 For local development without rate limits, run a model with [Ollama](https://ollama.com) and set `LLM_PROVIDER=ollama`. The model must support tool calling.
 
-### 3. Check the setup
+### Check the setup
 
 ```bash
 python -m pr_reviewer.backend.llm_backend
@@ -96,9 +301,11 @@ python -m scripts.check_tool_calling
 
 The first command should print `connection ok`, the second `tool calling works`.
 
-## Usage
+---
 
-Review the changes of your current branch:
+## 10. Usage
+
+### Review local changes
 
 ```bash
 git diff main > changes.diff
@@ -112,7 +319,7 @@ python -m pr_reviewer.backend.agent changes.diff --repo .
 | `--max-steps N` | Maximum number of agent steps (default: 5) |
 | `--trace-dir PATH` | Where to save run traces (default: `traces/`) |
 
-From Python, e.g. in the GitHub Action or the evaluation:
+From Python:
 
 ```python
 from pathlib import Path
@@ -121,7 +328,8 @@ from pr_reviewer.backend.llm_backend import backend_from_env
 
 try:
     result = review(diff, Path("."), backend_from_env(), AgentConfig(max_steps=5))
-    print(result.review.summary, len(result.review.findings))
+    for finding in result.review.findings:
+        print(finding.file, finding.line, finding.confidence, finding.verified, finding.message)
 except ReviewError as e:
     print(f"Review failed: {e}")
 ```
@@ -137,85 +345,91 @@ python -X utf8 -m scripts.review_pr 8 --post   # show the review, then post it
 
 | Option | Description |
 |---|---|
-| `--post` | Post the review on GitHub, without asking for confirmation |
+| `--post` | Post the review on GitHub and send the Telegram summary |
 | `--no-tools` | Review without tools |
 | `--owner`, `--repo` | GitHub repository (default: this one); must match the local clone's `origin` |
 | `--trace-dir PATH` | Where to save run traces (default: `traces/`) |
 
-Every run asks the model again, so `--post` may post a different text than an earlier run showed, and running it twice posts two reviews.
-
 1. The diff is fetched through the GitHub MCP server in read-only mode.
-2. The agent reviews a temporary copy of the PR's committed files.
-3. Findings on lines shown in the diff become inline comments. All others go into the summary, which also reports the model and the steps used.
-4. The review is created as a pending review and submitted as `COMMENT`, so it neither approves nor blocks the PR. If something fails before it is submitted, the script tries to delete the pending review.
+2. The agent reviews a temporary copy of the PR's committed files (without any local `.env`).
+3. Findings on lines shown in the diff become inline comments; all others go into the summary, which also reports the model and the steps used.
+4. The review is submitted as `COMMENT`, so it neither approves nor blocks the PR. If something fails before it is submitted, the pending review is deleted, so nobody sees half a review.
+5. After posting, the Telegram summary is sent. If Telegram fails, the review stays posted.
 
-Only our code talks to GitHub; the LLM has no GitHub tools.
+Only our code talks to GitHub; the LLM gets no GitHub tools. If the LLM is unavailable (HTTP 429, 5xx or no connection), the script waits 1, 2 and then 4 minutes before giving up. Nothing is posted if the review fails. Every run asks the model again, so running `--post` twice posts two reviews.
 
-If the LLM is unavailable (HTTP 429, 5xx or no connection), the script waits 1, 2 and then 4 minutes before giving up. Nothing is posted if the review fails.
+---
 
-### GitHub Action
+## 11. GitHub Action
 
-[`pr-review.yml`](.github/workflows/pr-review.yml) reviews a PR and posts the result when the PR is opened, reopened or marked as ready for review. It does not run on later pushes, to save LLM quota, and not automatically on drafts or PRs from forks.
+[`pr-review.yml`](.github/workflows/pr-review.yml) reviews a PR and posts the result when the PR is opened, reopened or marked as ready for review. It does not run on later pushes (to save LLM quota), and not automatically on drafts or PRs from forks.
 
 To start it by hand: **Actions → AI PR review → Run workflow**, then enter the PR number. Only do this for PRs you trust.
 
-The Action needs two repository secrets (**Settings → Secrets and variables → Actions**):
+| Setting | Where | Value |
+|---|---|---|
+| `GEMINI_API_KEY` | Repository secret | API key for the LLM |
+| `REVIEWER_GITHUB_TOKEN` | Repository secret | GitHub token as above; reviews appear under its owner's account |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Repository secrets | Optional, for the Telegram summary |
+| `LLM_MODEL` | Repository variable (optional) | Overrides the default model `gemini-3.5-flash-lite` without a code change |
 
-| Secret | Value |
-|---|---|
-| `GEMINI_API_KEY` | API key for the LLM |
-| `REVIEWER_GITHUB_TOKEN` | GitHub token as described above; reviews appear under its owner's account |
+Secrets and variables are under **Settings → Secrets and variables → Actions**.
 
-The Action runs the reviewer from `main`, not from the PR, so a PR that breaks the reviewer can still be reviewed. Changes to the reviewer therefore take effect after they are merged.
+Design decisions:
 
-### Traces
+- **Runs the reviewer from `main`, not from the PR.** A PR that breaks the reviewer (like PR #8) can still be reviewed. Changes to the reviewer take effect after they are merged.
+- **Never blocks a PR.** The review step may fail (`continue-on-error`) and stops after 15 minutes, so an unavailable LLM never turns the check red. The AI review should not be a required status check.
 
-Every run is saved as a JSON file in `traces/`: provider, model, prompt version, number of requests, duration and the full conversation including tool calls. Traces are written even when a review fails, and never contain API keys.
+---
 
-## Tests
+## 12. Tests
 
 ```bash
 python -m pytest -q
 ```
 
-The tests use a fake LLM and a fake GitHub, so they need no API key and post nothing. They cover tool calls, the step limit, JSON correction, API failures, access to secret files, mapping findings to diff lines, posting reviews and the waits when the LLM is unavailable.
+About 90 tests in `tests/` and `evaluation/test_evaluation.py`. They use a fake LLM and a fake GitHub, so they need no API key, post nothing and run in seconds. They cover:
 
-## Code structure
+- the agent loop: tool calls, step limit, JSON correction, API failures, traces (also when a review fails)
+- verification and the confidence cap, including a model claiming a verification that never ran
+- the syntax check and how it overrides conflicting findings
+- tool safety: blocked `.env` and paths outside the repository
+- mapping findings to diff lines, posting, deleting a half-posted review
+- the waits when the LLM is unavailable, the Telegram summary
+- evaluation scoring, repeated runs, retries, and the consistency of every dataset case
 
-```
-pr_reviewer/backend/
-├── agent.py         # agent loop: tool calls, step limit, JSON retries, traces
-├── llm_backend.py   # configurable connection to any OpenAI-compatible API
-├── models.py        # data models: Finding, Review, ReviewResult
-├── prompts.py       # system prompt, answer format, PROMPT_VERSION
-└── tools.py         # read_file, run_linter, run_tests, run_check
-pr_reviewer/github/
-├── comments.py      # turns findings into inline comments and a summary
-└── mcp_client.py    # fetches diffs and posts reviews (GitHub MCP server)
-scripts/
-├── check_tool_calling.py   # checks whether a model supports tool calling
-└── review_pr.py            # reviews a PR on GitHub, posts with --post
-tests/
-├── test_agent.py           # agent tests with a fake LLM client
-├── test_github_comments.py # mapping findings to diff lines
-├── test_github_post.py     # posting with a fake GitHub
-├── test_models.py
-├── test_review_pr.py       # review script, including the waits
-└── test_tools.py
-.github/workflows/
-└── pr-review.yml           # GitHub Action
-```
+`tests/test_github_post.py` and `tests/test_review_pr.py` need the `mcp` package from `environment.yaml`.
 
-## Security
+---
+
+## 13. Security
 
 - **Restricted file access:** tools only read files inside the repository; paths like `../../etc/passwd` and `.env` files are blocked.
 - **Prompt injection:** the diff is marked as data, and the model is told to ignore instructions inside it. This reduces, but does not eliminate, the risk.
-- **`run_tests` and `run_check` execute code from the pull request or written by the model.** This code gets no API keys in its environment, but it is not a full sandbox and may still reach other files on the machine. Only run the agent with tools on trusted PRs, never with secrets on PRs from forks.
+- **No GitHub tools for the LLM:** only our code fetches the diff (read-only) and posts the review.
+- **Code execution:** `run_tests` and `run_check` execute code from the pull request or written by the model. This code gets no API keys in its environment, but it is not a full sandbox. The Action therefore does not run on PRs from forks; only start it by hand for PRs you trust.
+- **No mentions:** `@` in model text is neutralised, so a comment cannot notify people on GitHub.
+- **Secrets:** API keys live only in `.env` locally and in GitHub Secrets; traces never contain them.
 
-## Known limitations
+---
 
-- Free-tier APIs have rate limits and are sometimes unavailable (HTTP 503). The waits help with short outages only.
-- LLM output varies between runs; the same diff can get slightly different reviews.
-- The model's confidence values are not calibrated (often 1.0) and should not be relied on yet.
-- Bugs that need knowledge of an API's behaviour (e.g. `fetchone()` returning `None`) are found less reliably than obvious patterns.
-- Only Python code is supported.
+## 14. Known limitations
+
+- **Small dataset.** 13 planted bugs and 8 clean PRs; one case changes a rate by about 8 percentage points. Results show tendencies, not precise rates.
+- **Simple cases.** All test PRs are small, single-file Python changes. Real PRs are larger and spread over several files.
+- **Hard bug classes.** Race conditions and float comparisons are rarely diagnosed.
+- **Variation between runs.** The same diff can get different reviews; that is why the evaluation repeats every run.
+- **Rate limits and availability** of free API tiers: waits and retries help with short outages only.
+- **Confidence is not calibrated.** The cap prevents unproven 100% claims, but 70% does not mean "right 70% of the time".
+- **Python only.**
+
+---
+
+## 15. Team
+
+| Task | Member | Component |
+|---|---|---|
+| A | Pascal | LLM backend, agent loop, tools, prompts |
+| B | Petronela | GitHub integration: Action, fetching the diff, posting the review |
+| C | Timon | Telegram notification, configuration, environment |
+| D | Larissa | Evaluation: test PRs, scoring, model comparison |
