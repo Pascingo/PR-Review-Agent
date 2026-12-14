@@ -132,3 +132,53 @@ def test_empty_and_oversized_test_code_are_refused(toolbox: Toolbox) -> None:
     huge = "x = 1\n" * 2_000
     assert "too long" in toolbox.run("run_check", {"test_code": huge})
     assert toolbox.checks == {}  # refused tests are not recorded
+
+
+# ----------------------------------------------------------- find_usages
+
+
+def test_find_usages_lists_callers_in_other_files(toolbox: Toolbox, tmp_path: Path) -> None:
+    (tmp_path / "report.py").write_text("from calc import add\n\n\ntotal = add(1, 2)\n")
+
+    result = toolbox.run("find_usages", {"name": "add"})
+
+    assert result.splitlines() == [
+        "calc.py:1: def add(a, b):",
+        "report.py:1: from calc import add",
+        "report.py:4: total = add(1, 2)",
+    ]
+
+
+def test_find_usages_matches_whole_names_only(toolbox: Toolbox, tmp_path: Path) -> None:
+    (tmp_path / "other.py").write_text("adder = 1\nmadd = 2\n")
+
+    assert "other.py" not in toolbox.run("find_usages", {"name": "add"})
+
+
+def test_find_usages_skips_hidden_folders_and_blocked_files(
+    toolbox: Toolbox, tmp_path: Path
+) -> None:
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "lib.py").write_text("add = None\n")
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "calc.py").write_text("add\n")
+
+    result = toolbox.run("find_usages", {"name": "add"})
+
+    assert ".venv" not in result and "__pycache__" not in result
+    assert "sk-SECRET" not in toolbox.run("find_usages", {"name": "GEMINI_API_KEY"})
+
+
+@pytest.mark.parametrize("name", ["", "add(", "a b", "../calc", ".*"])
+def test_find_usages_rejects_anything_but_a_name(toolbox: Toolbox, name: str) -> None:
+    assert "is not a Python name" in toolbox.run("find_usages", {"name": name})
+
+
+def test_find_usages_reports_no_match_and_caps_long_results(
+    toolbox: Toolbox, tmp_path: Path
+) -> None:
+    assert "No usages" in toolbox.run("find_usages", {"name": "missing_name"})
+
+    (tmp_path / "many.py").write_text("counter = 1\n" * (tools.MAX_USAGES + 5))
+    result = toolbox.run("find_usages", {"name": "counter"})
+    assert "... [5 more matches not shown]" in result

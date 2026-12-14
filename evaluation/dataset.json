@@ -335,5 +335,130 @@
       "settings.py": "DEFAULT_TIMEOUT_S = 30\n\n\ndef timeout():\n    return DEFAULT_TIMEOUT_S\n"
     },
     "bug": null
+  },
+  {
+    "id": "ctx-return-type",
+    "name": "Return type change breaks a caller",
+    "group": "context",
+    "diff": "diff --git a/pricing.py b/pricing.py\n--- a/pricing.py\n+++ b/pricing.py\n@@ -1,2 +1,2 @@\n def get_price(item):\n-    return item[\"price\"]\n+    return {\"amount\": item[\"price\"], \"currency\": \"CHF\"}\n",
+    "repo_files": {
+      "pricing.py": "def get_price(item):\n    return {\"amount\": item[\"price\"], \"currency\": \"CHF\"}\n",
+      "cart.py": "from pricing import get_price\n\n\ndef total(items):\n    return sum(get_price(item) for item in items)\n",
+      "test_cart.py": "from cart import total\n\n\ndef test_total():\n    assert total([{\"price\": 2.0}, {\"price\": 3.0}]) == 5.0\n"
+    },
+    "bug": {
+      "file": "pricing.py",
+      "line": 2,
+      "category": "bug",
+      "signals": [
+        "cart",
+        "total(",
+        "sum(",
+        "typeerror",
+        "caller"
+      ]
+    }
+  },
+  {
+    "id": "ctx-renamed-param",
+    "name": "Renamed parameter breaks a keyword call",
+    "group": "context",
+    "diff": "diff --git a/mailer.py b/mailer.py\n--- a/mailer.py\n+++ b/mailer.py\n@@ -1,2 +1,2 @@\n-def send(to, subject, body):\n-    return {\"to\": to, \"subject\": subject, \"body\": body}\n+def send(recipient, subject, body):\n+    return {\"to\": recipient, \"subject\": subject, \"body\": body}\n",
+    "repo_files": {
+      "mailer.py": "def send(recipient, subject, body):\n    return {\"to\": recipient, \"subject\": subject, \"body\": body}\n",
+      "signup.py": "from mailer import send\n\n\ndef welcome(user):\n    return send(to=user[\"email\"], subject=\"Welcome\", body=\"Hi!\")\n"
+    },
+    "bug": {
+      "file": "mailer.py",
+      "line": 1,
+      "category": "bug",
+      "signals": [
+        "signup",
+        "welcome",
+        "keyword",
+        "to=",
+        "caller"
+      ]
+    }
+  },
+  {
+    "id": "ctx-test-breaks",
+    "name": "Changed output breaks an existing test",
+    "group": "context",
+    "diff": "diff --git a/slug.py b/slug.py\n--- a/slug.py\n+++ b/slug.py\n@@ -1,2 +1,2 @@\n def slugify(title):\n-    return title.strip().lower().replace(\" \", \"-\")\n+    return title.strip().lower().replace(\" \", \"_\")\n",
+    "repo_files": {
+      "slug.py": "def slugify(title):\n    return title.strip().lower().replace(\" \", \"_\")\n",
+      "test_slug.py": "from slug import slugify\n\n\ndef test_slugify():\n    assert slugify(\" Hello World \") == \"hello-world\"\n"
+    },
+    "bug": {
+      "file": "slug.py",
+      "line": 2,
+      "category": "bug",
+      "signals": [
+        "test_slug",
+        "test_slugify",
+        "existing test",
+        "test fails",
+        "tests fail",
+        "failing test",
+        "hyphen"
+      ]
+    }
+  },
+  {
+    "id": "ctx-removed-function",
+    "name": "Removed function is still imported",
+    "group": "context",
+    "diff": "diff --git a/utils.py b/utils.py\n--- a/utils.py\n+++ b/utils.py\n@@ -1,6 +1,2 @@\n-def format_date(value):\n-    return value.strftime(\"%d.%m.%Y\")\n-\n-\n def format_money(value):\n     return f\"{value:.2f} CHF\"\n",
+    "repo_files": {
+      "utils.py": "def format_money(value):\n    return f\"{value:.2f} CHF\"\n",
+      "report.py": "from utils import format_date, format_money\n\n\ndef line(order):\n    return f\"{format_date(order['date'])}: {format_money(order['total'])}\"\n"
+    },
+    "bug": {
+      "file": "utils.py",
+      "line": 1,
+      "category": "bug",
+      "signals": [
+        "report",
+        "importerror",
+        "still used",
+        "still imported",
+        "nameerror"
+      ]
+    }
+  },
+  {
+    "id": "ctx-none-return",
+    "name": "Lookup now returns None, caller does not check",
+    "group": "context",
+    "diff": "diff --git a/users.py b/users.py\n--- a/users.py\n+++ b/users.py\n@@ -1,5 +1,5 @@\n USERS = {1: {\"name\": \"Ada\"}}\n \n \n def find_user(user_id):\n-    return USERS[user_id]\n+    return USERS.get(user_id)\n",
+    "repo_files": {
+      "users.py": "USERS = {1: {\"name\": \"Ada\"}}\n\n\ndef find_user(user_id):\n    return USERS.get(user_id)\n",
+      "account.py": "from users import find_user\n\n\ndef greeting(user_id):\n    return \"Hello \" + find_user(user_id)[\"name\"]\n"
+    },
+    "bug": {
+      "file": "users.py",
+      "line": 5,
+      "category": "bug",
+      "signals": [
+        "account",
+        "greeting",
+        "typeerror",
+        "nonetype",
+        "not subscriptable",
+        "caller"
+      ]
+    }
+  },
+  {
+    "id": "ctx-clean-optional-param",
+    "name": "Clean: new optional parameter keeps callers working",
+    "group": "context",
+    "diff": "diff --git a/tax.py b/tax.py\n--- a/tax.py\n+++ b/tax.py\n@@ -1,2 +1,2 @@\n-def with_tax(amount):\n-    return round(amount * 1.081, 2)\n+def with_tax(amount, factor=1.081):\n+    return round(amount * factor, 2)\n",
+    "repo_files": {
+      "tax.py": "def with_tax(amount, factor=1.081):\n    return round(amount * factor, 2)\n",
+      "invoice.py": "from tax import with_tax\n\n\ndef invoice_total(amounts):\n    return with_tax(sum(amounts))\n"
+    },
+    "bug": null
   }
 ]

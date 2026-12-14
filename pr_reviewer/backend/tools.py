@@ -66,6 +66,7 @@ The Action should only run the agent with tools enabled for trusted PRs.
 
 import ast
 import os
+import re
 import subprocess
 import sys
 import tokenize
@@ -99,6 +100,18 @@ CHECKS_DIR = ".agent_checks"
 # Files the model must never see, even though they are inside the repository.
 # '.env' holds our API keys locally. Add more names here if needed.
 BLOCKED_NAMES = {".env"}
+
+# find_usages: at most this many matching lines are returned. A name used
+# more often than this is too general to be worth searching for.
+MAX_USAGES = 50
+
+# Folders find_usages never searches: installed packages and build output
+# are not part of the project. Hidden folders (.git, .venv, CHECKS_DIR) are
+# skipped too.
+SKIPPED_DIRS = {"__pycache__", "venv", "env", "node_modules", "build", "dist", "site-packages"}
+
+# A Python identifier: the only thing find_usages accepts as a name.
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 # Environment variables commands may see. Everything else (API keys, tokens)
 # is left out. These are only what Python and pytest need to run normally.
@@ -181,6 +194,7 @@ class Toolbox:
             "run_linter": self.run_linter,
             "run_tests": self.run_tests,
             "run_check": self.run_check,
+            "find_usages": self.find_usages,
         }
 
     # ------------------------------------------------------------------ tools
@@ -256,6 +270,40 @@ class Toolbox:
                     )
                 )
         return issues
+
+    def find_usages(self, name: str) -> str:
+        """List every line in the repository's Python files that uses `name`.
+
+        The diff only shows the changed code. If a change renames, removes or
+        changes a function (its parameters, return value or errors), the code
+        that breaks is usually somewhere else: a caller or a test. The model
+        cannot read those files without knowing they exist; this search finds
+        them. Pure Python (no grep), so it works the same on every system.
+        """
+        if not IDENTIFIER.fullmatch(name or ""):
+            return f"Error: {name!r} is not a Python name (e.g. 'get_price' or 'User')"
+        pattern = re.compile(rf"\b{re.escape(name)}\b")
+        matches: list[str] = []
+        for file in sorted(self.repo.rglob("*.py")):
+            relative = file.relative_to(self.repo)
+            if any(part.startswith(".") or part in SKIPPED_DIRS for part in relative.parts[:-1]):
+                continue
+            if file.name in BLOCKED_NAMES or not file.is_file():
+                continue
+            try:
+                lines = file.read_text(encoding="utf-8").splitlines()
+            except (UnicodeDecodeError, OSError):
+                continue
+            for number, line in enumerate(lines, start=1):
+                if pattern.search(line):
+                    matches.append(f"{relative.as_posix()}:{number}: {line.strip()}")
+        if not matches:
+            return f"No usages of {name!r} found in the repository's Python files."
+        shown = matches[:MAX_USAGES]
+        result = "\n".join(shown)
+        if len(matches) > MAX_USAGES:
+            result += f"\n... [{len(matches) - MAX_USAGES} more matches not shown]"
+        return truncate(result)
 
     def run_tests(self) -> str:
         """Run the repository's test suite with pytest.
@@ -362,6 +410,24 @@ class Toolbox:
                 "run_linter",
                 "Run the Python linter ruff on a file or folder (default: whole repository).",
                 path_param,  # path is optional, defaults to "."
+            ),
+            _schema(
+                "find_usages",
+                "Find every line in the repository's Python files that uses a name "
+                "(function, class, variable). Use it when a change renames or removes "
+                "something, or changes its parameters, return value or errors: the "
+                "code that breaks is then usually in a caller or a test elsewhere. "
+                "Returns 'file:line: code' lines; read the files it lists.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "A single Python name, e.g. 'get_price'.",
+                        }
+                    },
+                    "required": ["name"],
+                },
             ),
             _schema(
                 "run_tests",

@@ -123,9 +123,10 @@ def test_dataset_contains_buggy_and_clean_cases() -> None:
     dataset = load_dataset()
     buggy = [case for case in dataset if case["bug"] is not None]
     clean = [case for case in dataset if case["bug"] is None]
-    assert len(dataset) == 21
-    assert len(buggy) == 13
-    assert len(clean) == 8
+    assert len(dataset) == 27
+    assert len(buggy) == 18
+    assert len(clean) == 9
+    assert sum(case.get("group") == "context" for case in dataset) == 6
     assert len({case["id"] for case in dataset}) == len(dataset)
 
 
@@ -159,6 +160,7 @@ def test_combine_runs_reports_mean_spread_and_per_case_stability() -> None:
         }
         case = {
             "id": "a",
+            "group": "context",
             "buggy": True,
             "location_detected": 1,
             "reason_correct": diagnosed,
@@ -175,6 +177,7 @@ def test_combine_runs_reports_mean_spread_and_per_case_stability() -> None:
     assert report["per_case"] == [
         {
             "id": "a",
+            "group": "context",
             "buggy": True,
             "located": 3,
             "diagnosed": 2,
@@ -183,6 +186,9 @@ def test_combine_runs_reports_mean_spread_and_per_case_stability() -> None:
             "runs": 3,
         }
     ]
+    context = report["summary"]["by_group"]["context"]
+    assert context["diagnosis_rate"] == approx(2 / 3, abs=0.0001)
+    assert context["bugs"] == 1
 
 
 def test_syntax_error_case_materializes_invalid_python() -> None:

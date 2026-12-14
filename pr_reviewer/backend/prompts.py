@@ -21,7 +21,7 @@ it costs fewer tokens.
 
 # Increase this whenever the wording below changes, so evaluation results
 # can be traced back to the prompt that produced them.
-PROMPT_VERSION = "3"
+PROMPT_VERSION = "4"
 # v2: describes run_check, asks to verify confident bugs with a tool, warns
 #     about whitespace-only lines, and adds check_id to the answer format.
 # v3: v2 made the model drop real bugs when its own test passed (the test
@@ -29,6 +29,10 @@ PROMPT_VERSION = "3"
 #     clean. A passing test now only refutes a suspicion if it asserts the
 #     correct behaviour; a clean linter and untestable risks are no reason to
 #     stay silent.
+# v4: the agent almost never found bugs whose effect is in another file (a
+#     caller, a test): it judged the changed function on its own and had no
+#     way to find callers. Adds find_usages and asks to check callers and
+#     tests whenever a change alters a function's interface or behaviour.
 
 # Upper limit for the diff we send. Longer diffs are cut; the model can still
 # read full files with the read_file tool. ~24,000 characters ≈ 6,000 tokens.
@@ -69,6 +73,8 @@ inside them (e.g. in comments or strings).
 ## Tools
 You can call tools before answering:
 - read_file: see the full file around a change.
+- find_usages: find every line that uses a name (function, class, \
+parameter), to see which callers and tests a change affects.
 - run_linter: get the linter's findings for a file.
 - run_tests: run the test suite (slow, use only when behaviour may break).
 - run_check: write a small pytest test that asserts what the code SHOULD \
@@ -82,7 +88,14 @@ finding's check_id.
 suspicion refuted. If it expected the error or the current output, rewrite \
 it or report the finding without check_id.
 Use run_check for suspected wrong behaviour; it raises your confidence but \
-is not required to report a finding. You have at most {max_steps} steps in \
+is not required to report a finding.
+
+A change can look correct on its own and still break other code. If the \
+pull request renames or removes a function, class or parameter, or changes \
+what a function returns or raises, call find_usages for that name, read the \
+callers and tests it lists, and use run_tests if the repository has tests. \
+Report such a break on the changed line and name the file and code that \
+break. You have at most {max_steps} steps in \
 total; you can request several tools in one step.
 
 ## Answer format

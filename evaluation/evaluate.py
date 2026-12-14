@@ -212,6 +212,7 @@ def evaluate_dataset(
             {
                 "id": case["id"],
                 "name": case["name"],
+                "group": case_group(case),
                 "buggy": planted is not None,
                 "location_detected": int(location_detected),
                 "reason_correct": int(reason_correct),
@@ -237,6 +238,36 @@ def evaluate_dataset(
         }
     )
     return {"summary": summary, "cases": rows}
+
+
+def case_group(case: dict[str, Any]) -> str:
+    """The case's group: "context" if finding the bug needs other files, else "diff"."""
+    return case.get("group", "diff")
+
+
+def group_rates(per_case: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Detection and diagnosis rate per case group, over all completed reviews.
+
+    "context" cases have their bug in the diff, but its effect only shows in
+    another file (a caller, an existing test). They show whether tools that
+    look beyond the diff (read_file, run_tests) help.
+    """
+    groups: dict[str, dict[str, Any]] = {}
+    for case in per_case:
+        if not case["buggy"]:
+            continue
+        group = groups.setdefault(
+            case["group"], {"bugs": 0, "reviews": 0, "located": 0, "diagnosed": 0}
+        )
+        group["bugs"] += 1
+        group["reviews"] += case["runs"]
+        group["located"] += case["located"]
+        group["diagnosed"] += case["diagnosed"]
+    for group in groups.values():
+        reviews = group["reviews"]
+        group["location_detection_rate"] = round(group["located"] / reviews, 4) if reviews else 0.0
+        group["diagnosis_rate"] = round(group["diagnosed"] / reviews, 4) if reviews else 0.0
+    return groups
 
 
 # Metrics compared across repeated runs (mean, min and max are reported).
@@ -291,6 +322,7 @@ def combine_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
         per_case.append(
             {
                 "id": case["id"],
+                "group": case.get("group", "diff"),
                 "buggy": case["buggy"],
                 "located": sum(row["location_detected"] for row in completed),
                 "diagnosed": sum(row["reason_correct"] for row in completed),
@@ -300,6 +332,7 @@ def combine_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
                 "runs": len(completed),
             }
         )
+    summary["by_group"] = group_rates(per_case)
     return {"summary": summary, "per_case": per_case, "runs": runs}
 
 

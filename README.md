@@ -15,7 +15,7 @@ The review is **advisory only**: the agent never approves, blocks, merges or pus
 5. [Findings, verification and confidence](#5-findings-verification-and-confidence)
 6. [Prompt design and versions](#6-prompt-design-and-versions)
 7. [Evaluation](#7-evaluation)
-8. [What we improved: from PR #8 to prompt v3](#8-what-we-improved-from-pr-8-to-prompt-v3)
+8. [What we improved: from PR #8 to prompt v4](#8-what-we-improved-from-pr-8-to-prompt-v4)
 9. [Setup](#9-setup)
 10. [Usage](#10-usage)
 11. [GitHub Action](#11-github-action)
@@ -40,7 +40,7 @@ flowchart LR
     GA --> DIFF["Fetch diff<br/>(GitHub MCP, read-only)"]
     DIFF --> AG["Review agent"]
     AG <--> LLM["LLM<br/>OpenAI-compatible API"]
-    AG <-->|tool calls| T["Tools<br/>read_file · run_linter<br/>run_tests · run_check"]
+    AG <-->|tool calls| T["Tools<br/>read_file · find_usages · run_linter<br/>run_tests · run_check"]
     AG --> C["Inline comments<br/>+ summary on the PR"]
     AG --> TG["Telegram<br/>short team summary"]
 ```
@@ -74,13 +74,13 @@ The whole system is one Python package, started by a GitHub Action. No server or
 | LLM backend | `pr_reviewer/backend/llm_backend.py` | One configurable connection to any OpenAI-compatible API (Gemini, OpenAI, Ollama, llama.cpp) |
 | Prompts | `pr_reviewer/backend/prompts.py` | Review rules, tool instructions, answer format, `PROMPT_VERSION` |
 | Data models | `pr_reviewer/backend/models.py` | `Finding`, `Review`, `ReviewResult`, `Evidence` (Pydantic) |
-| Tools | `pr_reviewer/backend/tools.py` | `read_file`, `run_linter`, `run_tests`, `run_check`, syntax check; path safety |
+| Tools | `pr_reviewer/backend/tools.py` | `read_file`, `find_usages`, `run_linter`, `run_tests`, `run_check`, syntax check; path safety |
 | GitHub client | `pr_reviewer/github/mcp_client.py` | Fetches the diff and posts the review through the GitHub MCP server |
 | Comments | `pr_reviewer/github/comments.py` | Maps findings to diff lines, formats comments and summary |
 | Review script | `scripts/review_pr.py` | One end-to-end review of a PR; waits when the LLM is busy; posts only with `--post` |
 | Telegram | `scripts/telegram_notify.py` | Sends the one-line summary after a review was posted |
 | GitHub Action | `.github/workflows/pr-review.yml` | Starts a review when a PR is opened |
-| Evaluation | `evaluation/` | 21 test PRs, scoring, repeated runs, results |
+| Evaluation | `evaluation/` | 27 test PRs, scoring, repeated runs, results |
 
 ```
 pr_reviewer/
@@ -89,7 +89,7 @@ pr_reviewer/
 │   ├── llm_backend.py    # configurable OpenAI-compatible connection
 │   ├── models.py         # Finding, Review, ReviewResult, Evidence
 │   ├── prompts.py        # system prompt, answer format, PROMPT_VERSION
-│   └── tools.py          # read_file, run_linter, run_tests, run_check, syntax_issues
+│   └── tools.py          # read_file, find_usages, run_linter, run_tests, run_check, syntax_issues
 └── github/
     ├── comments.py       # findings -> inline comments + summary
     └── mcp_client.py     # fetch diff, post review (GitHub MCP server)
@@ -98,7 +98,7 @@ scripts/
 ├── review_pr.py          # review one PR, post with --post
 └── telegram_notify.py    # Telegram summary
 evaluation/
-├── dataset.json          # 21 test PRs (13 with a planted bug, 8 clean)
+├── dataset.json          # 27 test PRs (18 with a planted bug, 9 clean)
 ├── evaluate.py           # runner and scoring
 ├── results/              # saved results per model and configuration
 └── README.md             # evaluation details
@@ -140,6 +140,7 @@ Every run is saved as a JSON **trace** (`traces/`): provider, model, prompt vers
 | Tool | What it does | When the model should use it |
 |---|---|---|
 | `read_file(path)` | Returns a file with line numbers | To see the code around a change |
+| `find_usages(name)` | Lists every line in the repository's Python files that uses a name (`file:line: code`, at most 50) | When a change renames or removes something, or changes a function's parameters, return value or errors: the code that breaks is then in a caller or a test elsewhere |
 | `run_linter(path)` | Runs `ruff` on a file or folder | For changed Python files; a clean result does not mean the logic is correct |
 | `run_tests()` | Runs the project's test suite with `pytest` (stops at the first failure) | Only when existing behaviour may break; slow |
 | `run_check(test_code)` | Runs a small pytest test written by the model and records the outcome under an id like `check_1` | To prove a suspected bug |
@@ -158,7 +159,7 @@ All tools run inside the repository under review, with timeouts (120 s for comma
 
 ## 5. Findings, verification and confidence
 
-LLMs like to be "100% sure". Our first real test (PR #8, see [section 8](#8-what-we-improved-from-pr-8-to-prompt-v3)) gave a wrong reason with 100% confidence three times out of three. Three rules make confidence and verification trustworthy:
+LLMs like to be "100% sure". Our first real test (PR #8, see [section 8](#8-what-we-improved-from-pr-8-to-prompt-v4)) gave a wrong reason with 100% confidence three times out of three. Three rules make confidence and verification trustworthy:
 
 - **Only the agent sets `verified`.** The model only names a `check_id`. The agent looks that id up in its own record of checks that really ran. A finding is verified only if that check exists and failed. If the model claims `"verified": true` on its own, the claim is ignored.
 - **Confidence is capped without proof.** A finding without a failing check is limited to **70%** (`MAX_UNVERIFIED_CONFIDENCE` in `prompts.py`). Lower values are kept as they are.
@@ -186,6 +187,7 @@ Design choices that apply to all versions:
 | **v1** | Rules for bugs, risks, style; three tools (`read_file`, `run_linter`, `run_tests`); "use tools when the diff alone is not enough"; low confidence for guesses | First working version | On PR #8: right line, wrong reason, 100% confidence, no tool used (3 of 3 runs) |
 | **v2** | Describes `run_check`; asks to prove bugs with a tool; warns that a line left with only spaces is a syntax error; `check_id` in the answer format; agent-side confidence cap and verification | v1 never checked its claims, and the prompt did not even mention `run_check` | Tool calls 6 → 28 per evaluation run, 6 bugs demonstrated by failing checks (before: 0); same diagnosis rate; requests per PR 1.4 → 2.7 |
 | **v3** | A passing test only refutes a suspicion if it asserts the *correct* behaviour (with a neutral example); a clean linter does not mean correct code; untestable security problems are reported anyway; verification raises confidence but is not required | v2 made the model drop real bugs: it wrote tests that expected the error (e.g. "passes when `KeyError` is raised"), the test passed, and the finding was deleted | Diagnosis rate 64% → 77% (3 runs each), requests per PR 2.3 → 1.9 |
+| **v4** | Adds `find_usages`; when a change renames or removes something or changes a function's parameters, return value or errors, check its callers and tests and name the code that breaks | The agent judged a changed function on its own and had no way to find callers, so bugs whose effect is in another file were found in 2 of 15 reviews | Bugs in other files 13% → 87%, diff cases 79% → 85%, false positives 0.04 → 0.00; requests per PR 1.9 → 2.5 |
 
 The v3 example deliberately uses a function (`parse_age`) that does not appear in the evaluation dataset. A first draft used `city({})`, which is one of the test cases. That would have taught the agent the answer to a test question and inflated the score.
 
@@ -197,10 +199,17 @@ Details: [evaluation/README.md](evaluation/README.md).
 
 ### Dataset
 
-`evaluation/dataset.json` holds **21 small pull requests**:
+`evaluation/dataset.json` holds **27 small pull requests** in two groups.
+
+**Diff cases (21):** the bug is visible in the changed lines.
 
 - **13 with one planted bug each:** syntax error (empty `if` body), off-by-one, missing `None` check, hardcoded password, SQL injection, overly broad exception, division by zero, missing dict key, wrong comparison, list modified while iterating, path traversal, race condition (check-then-open), exact float comparison.
 - **8 clean PRs**, some of them changes that look suspicious but are correct (a rename, a new `None` guard, a switch to a context manager), to measure false positives.
+
+**Context cases (6):** the change looks harmless on its own, but breaks code in another file that the diff does not show. They test whether the agent looks beyond the diff.
+
+- **5 with a planted bug:** a changed return type breaks a caller's `sum()`, a renamed parameter breaks a keyword call, a changed output breaks an existing test, a removed function is still imported, a lookup now returns `None` and a caller does not check it.
+- **1 clean PR:** a new optional parameter that keeps every caller working.
 
 Each case contains only its planted bug. Earlier versions of four cases had a second, unplanned problem (an unclosed file, a missing return); the model correctly reported it, but the scoring counted it as a wrong reason.
 
@@ -226,7 +235,7 @@ python -m evaluation.evaluate --provider ollama --model qwen2.5:7b --no-tools --
 
 ### Results
 
-Prompt v3, 21 cases, 3 runs per configuration, 0 failed reviews. Mean, with the lowest and highest run in brackets. Raw data: [`evaluation/results/`](evaluation/results/).
+Prompt v3, the 21 diff cases, 3 runs per configuration, 0 failed reviews. Mean, with the lowest and highest run in brackets. Raw data: [`evaluation/results/`](evaluation/results/).
 
 | Configuration | Location detection | Diagnosis | False positives / PR | Requests / PR |
 |---|---|---|---|---|
@@ -242,9 +251,44 @@ What the results show:
 - **The ranges overlap.** With 13 planted bugs, one case is 7.7 percentage points, so differences below about 10 points are within the noise of 3 runs.
 - **Some bugs stay hard:** the race condition and the exact float comparison are rarely diagnosed; the model reports nothing or a side issue.
 
+### Results: context cases
+
+Gemini 3.5 Flash-Lite, all 27 cases, 3 runs per configuration, 0 failed reviews. Diagnosis rate per group, over all reviews of that group. Raw data: `evaluation/results/gemini-*-context*.json`.
+
+| Configuration | Diff cases (13 bugs) | Context cases (5 bugs) | False positives / PR | Requests / PR |
+|---|---|---|---|---|
+| Prompt v3, tools off | 87% | 0% (0 of 15 reviews) | 0.00 | 1.0 |
+| Prompt v3, tools on | 79% | 13% (2 of 15) | 0.04 | 1.9 |
+| **Prompt v4 + `find_usages`, tools on** | **85%** | **87% (13 of 15)** | **0.00** | 2.5 |
+
+With prompt v3, bugs whose effect lies outside the diff were almost never found:
+
+- **Without tools, none are found.** The model only sees the changed function, which looks correct on its own.
+- **With tools, the agent rarely looked.** In 13 of 15 reviews it called no tool or only the linter. Both hits came from reviews where it ran the test suite or a check.
+- **The agent could not find callers.** `read_file` needs a file name, and nothing told the agent that `cart.py` or `report.py` exists.
+
+Prompt v4 adds `find_usages` and asks the agent to check callers and tests whenever a change alters a function's interface or behaviour. The agent now searches for the changed name, reads the files it finds and runs the tests:
+
+- **Context bugs: 13% → 87%.** The renamed parameter, the removed function, the changed return type and the broken test are found in 3 of 3 runs; the function that now returns `None` in 1 of 3.
+- **No cost on the diff cases:** 85% instead of 79%, and no false positives (before: 0.04 per PR), also not on the clean context case with a compatible new parameter.
+- **About one more request per PR** (1.9 → 2.5).
+- **The clearest case for tools:** without them, none of these bugs can be found.
+
+Part of the gain on the context cases comes from the prompt asking the agent to name the file and code that break, which the scoring checks for. A good review comment should contain that anyway.
+
+---|---|---|---|---|
+| Tools on | 79% | 13% (2 of 15 reviews) | 0.04 | 1.9 |
+| Tools off | 87% | 0% (0 of 15) | 0.00 | 1.0 |
+
+Bugs whose effect lies outside the diff are almost never found:
+
+- **Without tools, none are found.** The model only sees the changed function, which looks correct on its own.
+- **With tools, the agent rarely looks.** In 13 of 15 reviews it called no tool or only the linter. Both hits came from reviews where it ran the test suite or a check, which exposed the broken caller or test.
+- **The agent cannot find callers.** `read_file` needs a file name, and nothing tells the agent that `cart.py` or `report.py` exists. A tool that lists the usages of a changed name (for example a `find_usages` search), or running the existing tests on every change to a function's signature or return value, are the obvious next steps.
+
 ---
 
-## 8. What we improved: from PR #8 to prompt v3
+## 8. What we improved: from PR #8 to prompt v4
 
 The first real test showed that a reviewer can point at the right line and still be wrong. These are the steps we took, each checked with the evaluation.
 
@@ -259,6 +303,7 @@ The first real test showed that a reviewer can point at the right line and still
 | 5. Prompt v3 | v2 dropped real bugs when the model's own (wrong) test passed or the linter was clean | Only tests asserting the correct behaviour refute a suspicion; report untestable security problems anyway | Diagnosis 64% → 77%, fewer requests (2.3 → 1.9 per PR) |
 | 6. Rate limits | About 7 of 63 reviews failed with HTTP 429 and counted as misses | Pause between cases, bounded retries, failed reviews left out of the rates | 0 failed reviews in the final comparison |
 | 7. GitHub Action | The Action used a model that kept timing out, and a hanging review blocked merging | Default to `gemini-3.5-flash-lite` (overridable), review step may fail without failing the check, 15-minute limit | A busy LLM no longer blocks pull requests |
+| 8. `find_usages` + prompt v4 | Bugs whose effect is in another file (a caller, a test) were found in 2 of 15 reviews; the agent had no way to find callers | New tool that lists every use of a name; the prompt asks to check callers and tests when a function's interface or behaviour changes | 13 of 15 found; diff cases and false positives also improved |
 
 ---
 
@@ -415,8 +460,9 @@ About 90 tests in `tests/` and `evaluation/test_evaluation.py`. They use a fake 
 
 ## 14. Known limitations
 
-- **Small dataset.** 13 planted bugs and 8 clean PRs; one case changes a rate by about 8 percentage points. Results show tendencies, not precise rates.
-- **Simple cases.** All test PRs are small, single-file Python changes. Real PRs are larger and spread over several files.
+- **Small dataset.** 18 planted bugs and 9 clean PRs; one case changes a rate by about 6–8 percentage points. Results show tendencies, not precise rates.
+- **Effects outside the diff need `find_usages`.** It finds direct uses of a name in Python files. Indirect effects (a value passed through several functions, dynamic calls, other languages) are still missed.
+- **Simple cases.** All test PRs are small Python changes. Real PRs are larger and spread over several files.
 - **Hard bug classes.** Race conditions and float comparisons are rarely diagnosed.
 - **Variation between runs.** The same diff can get different reviews; that is why the evaluation repeats every run.
 - **Rate limits and availability** of free API tiers: waits and retries help with short outages only.

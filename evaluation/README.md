@@ -4,10 +4,16 @@ This folder contains Larissa's evaluation work. Existing project files are not m
 
 ## Dataset
 
-`dataset.json` contains 21 fixed PR cases:
+`dataset.json` contains 27 fixed PR cases in two groups:
 
-- 13 buggy PRs with one planted bug each, including an invalid Python syntax case
-- 8 clean PRs, some with changes that look suspicious but are correct (renames, a new None guard, a context manager), to measure false positives
+- **diff** (21 cases): the bug is visible in the changed lines.
+  - 13 buggy PRs with one planted bug each, including an invalid Python syntax case
+  - 8 clean PRs, some with changes that look suspicious but are correct (renames, a new None guard, a context manager), to measure false positives
+- **context** (6 cases, `"group": "context"`): the change itself looks harmless, but it breaks code in another file of the repository, which the diff does not show.
+  - 5 buggy PRs: a changed return type breaks a caller's `sum()`, a renamed parameter breaks a keyword call, a changed output breaks an existing test, a removed function is still imported, a lookup now returns `None` and a caller does not check it
+  - 1 clean PR: a new optional parameter that keeps all callers working
+
+The context group answers whether tools that look beyond the diff (`read_file`, `run_tests`) help. The summary reports detection and diagnosis rates per group under `by_group`.
 
 Each buggy case contains only its planted bug. A second, unplanned problem (an unclosed file, a missing return) lets the model report a real issue that the scoring then counts as a wrong reason.
 
