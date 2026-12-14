@@ -235,7 +235,7 @@ python -m evaluation.evaluate --provider ollama --model qwen2.5:7b --no-tools --
 
 ### Results
 
-Prompt v3, the 21 diff cases, 3 runs per configuration, 0 failed reviews. Mean, with the lowest and highest run in brackets. Raw data: [`evaluation/results/`](evaluation/results/).
+Prompt v3, the 21 diff cases, 3 runs per configuration, 0 failed reviews. Mean, with the lowest and highest run in brackets. Raw data: [`evaluation/results/`](evaluation/results/). The results with prompt v4 and `find_usages`, on all 27 cases, follow in the next section.
 
 | Configuration | Location detection | Diagnosis | False positives / PR | Requests / PR |
 |---|---|---|---|---|
@@ -247,7 +247,7 @@ Prompt v3, the 21 diff cases, 3 runs per configuration, 0 failed reviews. Mean, 
 What the results show:
 
 - **For the small local model, tools help:** location detection rises from 74% to 87%, diagnosis from 64% to 72%, and false positives drop.
-- **For Gemini, tools do not raise the hit rate on this dataset.** The cases are small single-file changes whose bug is visible in the diff, so a strong model needs no extra context. Tools cost about twice the requests. What they add is proof: findings backed by a failing test are marked verified and keep their full confidence.
+- **For Gemini, tools do not raise the hit rate on these cases.** Their bug is visible in the diff, so a strong model needs no extra context. Tools cost about twice the requests. What they add is proof: findings backed by a failing test are marked verified and keep their full confidence. Tools become essential once the bug's effect lies in another file (see the context cases below).
 - **The ranges overlap.** With 13 planted bugs, one case is 7.7 percentage points, so differences below about 10 points are within the noise of 3 runs.
 - **Some bugs stay hard:** the race condition and the exact float comparison are rarely diagnosed; the model reports nothing or a side issue.
 
@@ -433,12 +433,13 @@ Design decisions:
 python -m pytest -q
 ```
 
-About 90 tests in `tests/` and `evaluation/test_evaluation.py`. They use a fake LLM and a fake GitHub, so they need no API key, post nothing and run in seconds. They cover:
+About 150 tests in `tests/` and `evaluation/test_evaluation.py`. They use a fake LLM and a fake GitHub, so they need no API key, post nothing and run in seconds. They cover:
 
 - the agent loop: tool calls, step limit, JSON correction, API failures, traces (also when a review fails)
 - verification and the confidence cap, including a model claiming a verification that never ran
 - the syntax check and how it overrides conflicting findings
 - tool safety: blocked `.env` and paths outside the repository
+- `find_usages`: callers in other files, whole-word matches, skipped folders, invalid names, the 50-line limit
 - mapping findings to diff lines, posting, deleting a half-posted review
 - the waits when the LLM is unavailable, the Telegram summary
 - evaluation scoring, repeated runs, retries, and the consistency of every dataset case
