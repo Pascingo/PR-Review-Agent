@@ -29,7 +29,20 @@ def posted(monkeypatch):
     monkeypatch.setattr(review_pr, "backend_from_env", lambda: LLMBackend("test", "url", "m"))
     monkeypatch.setattr(review_pr, "review", lambda *args: result)
     monkeypatch.setattr(review_pr, "post_review", fake_post)
+    monkeypatch.setattr(review_pr, "notify_review", lambda pr, result: None)
+    monkeypatch.setattr(review_pr, "notify_failure", lambda pr, reason: None)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     return calls
+
+
+@pytest.fixture
+def failures(monkeypatch):
+    """Record the Telegram failure messages instead of sending them."""
+    reasons = []
+    monkeypatch.setattr(
+        review_pr, "notify_failure", lambda pr, reason: reasons.append((pr, reason))
+    )
+    return reasons
 
 
 def test_nothing_is_posted_by_default(posted, capsys):
@@ -72,10 +85,65 @@ def test_review_is_shown_even_if_posting_fails(posted, monkeypatch, capsys):
         raise RuntimeError("GitHub is down")
 
     monkeypatch.setattr(review_pr, "post_review", fail)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(SystemExit, match="Posting on GitHub failed: GitHub is down"):
         review_pr.main(["8", "--post"])
     output = capsys.readouterr().out
     assert "Looks fine." in output and "Review posted" not in output
+
+
+async def github_down(*args):
+    raise RuntimeError("GitHub is down")
+
+
+def test_failed_posting_is_reported_on_telegram(posted, failures, monkeypatch):
+    monkeypatch.setattr(review_pr, "post_review", github_down)
+    with pytest.raises(SystemExit):
+        review_pr.main(["8", "--post"])
+    assert failures == [(8, "posting on GitHub failed")]
+
+
+def test_failed_review_is_reported_on_telegram(posted, failures, monkeypatch):
+    fail_first(monkeypatch, ReviewError("invalid JSON"))
+    with pytest.raises(SystemExit, match="Review failed: invalid JSON"):
+        review_pr.main(["8", "--post"])
+    assert failures == [(8, "review failed")]
+
+
+def test_no_telegram_message_without_post(posted, failures, monkeypatch):
+    fail_first(monkeypatch, ReviewError("invalid JSON"))
+    with pytest.raises(SystemExit):
+        review_pr.main(["8"])
+    assert failures == []
+
+
+def test_failure_is_annotated_in_github_actions(posted, monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(review_pr, "post_review", github_down)
+    with pytest.raises(SystemExit):
+        review_pr.main(["8", "--post"])
+    output = capsys.readouterr().out
+    assert "::error title=AI review not posted::Posting on GitHub failed: GitHub is down" in output
+
+
+def test_no_annotation_outside_github_actions(posted, monkeypatch, capsys):
+    monkeypatch.setattr(review_pr, "post_review", github_down)
+    with pytest.raises(SystemExit):
+        review_pr.main(["8", "--post"])
+    assert "::error" not in capsys.readouterr().out
+
+
+def test_annotation_stays_on_one_line():
+    assert review_pr.annotation_text("50% done" + chr(10) + "next") == "50%25 done%0Anext"
+
+
+def test_wrapped_errors_show_the_real_cause():
+    inner = RuntimeError("pull_request_review_write failed: Something went wrong")
+    inner.add_note("Could not delete the pending review: timeout")
+    group = ExceptionGroup("unhandled errors in a TaskGroup", [inner])
+    assert review_pr.describe(group) == (
+        "pull_request_review_write failed: Something went wrong "
+        "Could not delete the pending review: timeout"
+    )
 
 
 def llm_error(status: int, body=None) -> ReviewError:
@@ -150,7 +218,7 @@ def test_failed_posting_is_not_tried_again(posted, waits, monkeypatch):
         raise RuntimeError("GitHub is down")
 
     monkeypatch.setattr(review_pr, "post_review", fail)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(SystemExit):
         review_pr.main(["8", "--post"])
     assert len(calls) == 1 and waits == []
 

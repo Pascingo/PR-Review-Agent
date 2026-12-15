@@ -75,3 +75,18 @@ def test_notify_failure_does_not_crash(monkeypatch) -> None:
     monkeypatch.setattr(telegram_notify, "send_message", broken_send)
 
     telegram_notify.notify_review(12, make_result("bug"))  # must not raise
+
+
+def test_failure_message(monkeypatch) -> None:
+    sent = []
+    monkeypatch.setattr(telegram_notify, "TELEGRAM_TOKEN", "token")
+    monkeypatch.setattr(telegram_notify, "TELEGRAM_CHAT_ID", "chat")
+    monkeypatch.setattr(telegram_notify, "send_message", sent.append)
+
+    telegram_notify.notify_failure(25, "posting on GitHub failed")
+
+    expected = (
+        "PR #25: AI review not posted (posting on GitHub failed). "
+        "Details are in the GitHub Action log."
+    )
+    assert sent == [expected]

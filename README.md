@@ -397,6 +397,7 @@ python -X utf8 -m scripts.review_pr 8 --post   # show the review, then post it
 3. Findings on lines shown in the diff become inline comments; all others go into the summary, which also reports the model and the steps used.
 4. The review is submitted as `COMMENT`, so it neither approves nor blocks the PR. If something fails before it is submitted, the pending review is deleted, so nobody sees half a review.
 5. After posting, the Telegram summary is sent. If Telegram fails, the review stays posted.
+6. If no review could be posted (diff not fetched, LLM unavailable, GitHub error), the script exits with an error and, with `--post`, sends `PR #N: AI review not posted (...)` to Telegram.
 
 Only our code talks to GitHub; the LLM gets no GitHub tools. If the LLM is unavailable (HTTP 429, 5xx or no connection), the script waits 1, 2 and then 4 minutes before giving up. Nothing is posted if the review fails. Every run asks the model again, so running `--post` twice posts two reviews.
 
@@ -420,7 +421,7 @@ Secrets and variables are under **Settings → Secrets and variables → Actions
 Design decisions:
 
 - **Runs the reviewer from `main`, not from the PR.** A PR that breaks the reviewer (like PR #8) can still be reviewed. Changes to the reviewer take effect after they are merged.
-- **Never blocks a PR.** The review step may fail (`continue-on-error`) and stops after 15 minutes, so an unavailable LLM never turns the check red. The AI review should not be a required status check.
+- **Never blocks a PR.** The review step may fail (`continue-on-error`) and stops after 15 minutes, so an unavailable LLM never turns the check red. The AI review should not be a required status check. Because the check stays green, a failed review shows as an error annotation ("AI review not posted") on the run's page and as a Telegram message.
 
 ---
 
