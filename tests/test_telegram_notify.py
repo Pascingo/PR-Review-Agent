@@ -53,7 +53,7 @@ def test_notify_sends_summary(monkeypatch) -> None:
 
     telegram_notify.notify_review(12, make_result("bug"))
 
-    assert sent == ["PR #12: 1 possible bug"]
+    assert sent[0].startswith("PR #12: 1 possible bug\n\n")
 
 
 def test_notify_skips_without_token(monkeypatch) -> None:
@@ -90,3 +90,72 @@ def test_failure_message(monkeypatch) -> None:
         "Details are in the GitHub Action log."
     )
     assert sent == [expected]
+
+
+URL = "https://github.com/o/r/pull/25"
+
+
+def finding(**changes) -> Finding:
+    values = {
+        "file": "calc.py",
+        "line": 12,
+        "category": "bug",
+        "severity": "high",
+        "message": "Division by zero when the list is empty.",
+        "confidence": 0.9,
+    }
+    return Finding(**(values | changes))
+
+
+def result_with(*findings: Finding) -> ReviewResult:
+    return ReviewResult(
+        review=Review(summary="Adds an average function.", findings=list(findings)),
+        model="gemini-3.5-flash-lite",
+        steps=2,
+        duration_s=12.0,
+    )
+
+
+def test_full_message_with_findings() -> None:
+    style = finding(
+        file="app.py", line=3, category="style", severity="low", message="Unused import os."
+    )
+    text = telegram_notify.format_message(25, result_with(style, finding(verified=True)), URL)
+    assert text == (
+        "PR #25: 1 possible bug, 1 style hint\n\n"
+        f"{URL}\n\n"
+        "🔴 Bug, high · calc.py:12 · verified by a test\n"
+        "Division by zero when the list is empty.\n\n"
+        "⚪ Style, low · app.py:3\n"
+        "Unused import os.\n\n"
+        "Adds an average function.\n"
+        "Model: gemini-3.5-flash-lite · 2 steps · 12.0 s"
+    )
+
+
+def test_full_message_without_findings() -> None:
+    text = telegram_notify.format_message(7, make_result(), URL)
+    assert text == (
+        f"PR #7: no findings 🎉\n\n{URL}\n\nTest review.\nModel: fake-model · 1 step · 0.1 s"
+    )
+
+
+def test_only_the_most_severe_findings_are_listed() -> None:
+    findings = [finding(severity="low", line=i) for i in range(1, 7)]
+    findings.append(finding(severity="high", line=99))
+    text = telegram_notify.format_message(1, result_with(*findings))
+    assert text.count("🔴") == 1 and text.count("⚪") == 4
+    assert text.index("calc.py:99") < text.index("calc.py:1\n")
+    assert "… and 2 more on GitHub" in text
+
+
+def test_long_text_is_shortened_to_one_line() -> None:
+    long_message = "word " * 100 + "\nsecond line"
+    text = telegram_notify.format_message(1, result_with(finding(message=long_message)))
+    shown = text.split("\n\n")[1].split("\n")[1]
+    assert len(shown) == telegram_notify.MAX_TEXT and shown.endswith("…")
+
+
+def test_finding_without_line() -> None:
+    text = telegram_notify.format_message(1, result_with(finding(line=None)))
+    assert "🔴 Bug, high · calc.py\n" in text

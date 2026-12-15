@@ -29,7 +29,7 @@ def posted(monkeypatch):
     monkeypatch.setattr(review_pr, "backend_from_env", lambda: LLMBackend("test", "url", "m"))
     monkeypatch.setattr(review_pr, "review", lambda *args: result)
     monkeypatch.setattr(review_pr, "post_review", fake_post)
-    monkeypatch.setattr(review_pr, "notify_review", lambda pr, result: None)
+    monkeypatch.setattr(review_pr, "notify_review", lambda *args: None)
     monkeypatch.setattr(review_pr, "notify_failure", lambda pr, reason: None)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     return calls
@@ -239,3 +239,10 @@ def test_error_shows_the_providers_message(body):
 @pytest.mark.parametrize("body", [None, [], {}, "", [{"error": {}}]])
 def test_error_without_details(body):
     assert review_pr.error_details(llm_error(503, body)).endswith("Error code: 503")
+
+
+def test_telegram_message_links_to_the_pr(posted, monkeypatch):
+    sent = []
+    monkeypatch.setattr(review_pr, "notify_review", lambda *args: sent.append(args))
+    review_pr.main(["8", "--post"])
+    assert sent[0][2] == "https://github.com/HSLU-DLM03-DevOps-LLMs/DLM03-H26-Project-1/pull/8"

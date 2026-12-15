@@ -148,7 +148,7 @@ def main(argv: list[str] | None = None) -> None:
     except Exception as e:  # noqa: BLE001 - any failure must be reported, see fail()
         fail(args, "posting on GitHub failed", e)
     print(f"Review posted on PR #{args.pr}.")
-    notify_review(args.pr, result)
+    notify_review(args.pr, result, f"https://github.com/{args.owner}/{args.repo}/pull/{args.pr}")
 
 
 def fail(args: argparse.Namespace, reason: str, error: BaseException | str) -> NoReturn:
