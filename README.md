@@ -483,7 +483,7 @@ About 150 tests in `tests/` and `evaluation/test_evaluation.py`. They use a fake
 - **Variation between runs.** The same diff can get different reviews; that is why the evaluation repeats every run.
 - **Rate limits and availability** of free API tiers: waits and retries help with short outages only.
 - **Confidence is not calibrated.** The cap prevents unproven 100% claims, but 70% does not mean "right 70% of the time".
-- **Python only.**
+- **Python only**
 
 ---
 
