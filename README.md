@@ -229,29 +229,30 @@ Each case contains only its planted bug. Earlier versions of four cases had a se
 - **Rate limits:** the runner pauses 2 s between cases and retries a rate-limited review after 15, 30 and 60 s. A review that still fails is reported as an error and left out of the rates, so results do not depend on how busy the API was.
 
 ```bash
-python -m evaluation.evaluate --provider gemini --model gemini-3.5-flash-lite --tools --output evaluation/results/gemini-tools.json
-python -m evaluation.evaluate --provider ollama --model qwen2.5:7b --no-tools --output evaluation/results/ollama-no-tools.json
+python -m evaluation.evaluate --provider gemini --model gemini-3.5-flash-lite --tools --output evaluation/results/final/gemini-tools.json
+python -m evaluation.evaluate --provider ollama --model qwen2.5:7b --no-tools --output evaluation/results/final/qwen-no-tools.json
 ```
 
 ### Final results
 
-Prompt v4 with `find_usages`, all 27 cases, 3 runs per configuration. Diagnosis: mean over all reviews, with the lowest and highest run in brackets. Raw data: [`evaluation/results/final/`](evaluation/results/final/).
+Prompt v4 with `find_usages`, all 27 cases, 3 runs per configuration. Rates show the mean and the lowest-highest run. Raw data: [`evaluation/results/final/`](evaluation/results/final/); the completed report is [`evaluation/report_template.md`](evaluation/report_template.md).
 
 | Configuration | Diagnosis (all 18 bugs) | Diff cases (13 bugs) | Context cases (5 bugs) | False positives / PR | Requests / PR | Failed reviews |
 |---|---|---|---|---|---|---|
-| Gemini 3.5 Flash-Lite, tools on | **85% (78–94%)** | 85% | **87%** | **0.00** | 2.5 | 0 of 81 |
-| Gemini 3.5 Flash-Lite, tools off | 69% (67–72%) | **87%** | 20% | **0.00** | 1.0 | 0 of 81 |
-| Qwen 2.5 7B (Ollama, local), tools on | 54% (47–61%) | 71% | 7% | 0.38 | 1.1 | 3 of 81 (invalid JSON) |
-| Qwen 2.5 7B (Ollama, local), tools off | 48% (33–61%) | 62% | 13% | 0.44 | 1.0 | 0 of 81 |
+| Gemini 3.5 Flash-Lite, tools on | **79.63% (77.78-83.33%)** | 74.36% | **93.33%** | **0.012** | 2.617 | 0 of 81 |
+| Gemini 3.5 Flash-Lite, tools off | 72.22% (66.67-77.78%) | **89.74%** | 26.67% | **0.025** | 1.025 | 0 of 81 |
+| Qwen 2.5 7B (Ollama, local), tools on | 46.30% (33.33-55.56%) | 64.10% | 0% | 0.296 | 1.012 | 0 of 81 |
+| Qwen 2.5 7B (Ollama, local), tools off | 44.44% (33.33-50.00%) | 58.97% | 6.67% | 0.432 | 1.000 | 0 of 81 |
 
 What the results show:
 
-- **Gemini with tools is the best configuration:** 85% of all planted bugs diagnosed and no false positives.
-- **Tools matter when the bug's effect lies in another file.** On the diff cases, Gemini is equally good with or without tools (85% vs. 87%), because the bug is visible in the diff. On the context cases, tools raise Gemini's hit rate from 20% to 87%: `find_usages` lets it find the caller or test that the change breaks. This costs 2.5 instead of 1.0 requests per review.
-- **The small local model barely uses its tools.** Qwen makes 1.1 requests per review, so it almost never calls a tool and gains little from `find_usages`. Tools still help it on the diff cases (62% → 71%) and slightly reduce false positives.
-- **Qwen reports many false alarms** (about 0.4 per PR) and three times returned invalid JSON even after a correction round.
-- **The ranges overlap.** With 18 planted bugs, one case is about 6 percentage points, so differences below about 10 points are within the noise of 3 runs.
-- **Some bugs stay hard:** the race condition and the exact float comparison are rarely diagnosed.
+- **Gemini with tools has the highest overall diagnosis mean (79.63%)**, but its advantage is concentrated in context cases. `find_usages` and verification tools raise Gemini's context-case diagnosis from 26.67% to 93.33%, at the cost of 2.617 instead of 1.025 requests per PR.
+- **Tools did not improve Gemini's diff-case diagnosis in these runs:** 74.36% with tools versus 89.74% without. The ranges overlap, so this difference is not conclusive.
+- **Qwen's context-case diagnosis did not improve with tools** (6.67% without, 0% with). It averaged 1.000-1.012 requests per PR, indicating almost no tool use. On diff cases, tools raised diagnosis slightly from 58.97% to 64.10%.
+- **Qwen produced many false alarms** (0.296-0.432 per PR). Temporary local request timeouts were retried, and all 81 scheduled reviews completed in both configurations.
+- **Results vary across repeats.** With only 18 planted bugs, small differences should not be treated as reliable; the per-run ranges overlap.
+- **Some bugs remain difficult:** the TOCTOU race was not correctly diagnosed in any configuration. Exact float comparison was also inconsistent.
+- All four configurations were rerun on 2026-12-15. Temporary Qwen request timeouts were retried successfully; there were no failed reviews in the final results.
 
 ### Earlier results (prompt v3, 21 cases)
 
@@ -264,42 +265,23 @@ Before the context cases and `find_usages` existed, the same comparison on the 2
 | Qwen 2.5 7B (Ollama, local), tools on | 87% (85–92%) | 72% (62–85%) | 0.17 | 1.0 |
 | Qwen 2.5 7B (Ollama, local), tools off | 74% (62–85%) | 64% (54–77%) | 0.21 | 1.0 |
 
-On these cases, tools did not raise Gemini's hit rate: the bug is visible in the diff, so a strong model needs no extra context. That changed with the context cases below.
+In the prompt-v3, 21-case comparison, tools did not raise Gemini's hit rate: the bugs were visible in the diff, so a strong model needed no extra context. The prompt-v4 context cases below test a different situation.
 
-### Results: context cases
+### Context-case results
 
-Gemini 3.5 Flash-Lite, all 27 cases, 3 runs per configuration, 0 failed reviews. Diagnosis rate per group, over all reviews of that group. Raw data: `evaluation/results/gemini-*-context*.json`.
+The following prompt-v4 rates use the same final result files as the table above. Rates are diagnosis among completed reviews for each group.
 
 | Configuration | Diff cases (13 bugs) | Context cases (5 bugs) | False positives / PR | Requests / PR |
-|---|---|---|---|---|
-| Prompt v3, tools off | 87% | 0% (0 of 15 reviews) | 0.00 | 1.0 |
-| Prompt v3, tools on | 79% | 13% (2 of 15) | 0.04 | 1.9 |
-| **Prompt v4 + `find_usages`, tools on** | **85%** | **87% (13 of 15)** | **0.00** | 2.5 |
+|---|---:|---:|---:|---:|
+| Gemini, tools off | 89.74% (35/39) | 26.67% (4/15) | 0.025 | 1.025 |
+| Gemini, tools on | 74.36% (29/39) | 93.33% (14/15) | 0.012 | 2.617 |
+| Qwen, tools off | 58.97% (23/39) | 6.67% (1/15) | 0.432 | 1.000 |
+| Qwen, tools on | 64.10% (25/39) | 0% (0/15) | 0.296 | 1.012 |
 
-With prompt v3, bugs whose effect lies outside the diff were almost never found:
+With prompt v4, `find_usages` and verification tools help Gemini inspect the callers and tests affected by a change: its context-case diagnosis rises from 26.67% without tools to 93.33% with tools. The improvement is not universal: Qwen's context score falls from 6.67% to 0%. On bugs visible in the diff, Gemini scores higher without tools, while Qwen scores somewhat higher with tools.
 
-- **Without tools, none are found.** The model only sees the changed function, which looks correct on its own.
-- **With tools, the agent rarely looked.** In 13 of 15 reviews it called no tool or only the linter. Both hits came from reviews where it ran the test suite or a check.
-- **The agent could not find callers.** `read_file` needs a file name, and nothing told the agent that `cart.py` or `report.py` exists.
+The prompt asks the agent to name the affected file and code, which is also part of the case-specific diagnosis scoring. Interpret small differences cautiously because the comparison contains only five context bugs and three repeats.
 
-Prompt v4 adds `find_usages` and asks the agent to check callers and tests whenever a change alters a function's interface or behaviour. The agent now searches for the changed name, reads the files it finds and runs the tests:
-
-- **Context bugs: 13% → 87%.** The renamed parameter, the removed function, the changed return type and the broken test are found in 3 of 3 runs; the function that now returns `None` in 1 of 3.
-- **No cost on the diff cases:** 85% instead of 79%, and no false positives (before: 0.04 per PR), also not on the clean context case with a compatible new parameter.
-- **About one more request per PR** (1.9 → 2.5).
-- **The clearest case for tools:** without them, none of these bugs can be found.
-
-Part of the gain on the context cases comes from the prompt asking the agent to name the file and code that break, which the scoring checks for. A good review comment should contain that anyway.
-
----|---|---|---|---|
-| Tools on | 79% | 13% (2 of 15 reviews) | 0.04 | 1.9 |
-| Tools off | 87% | 0% (0 of 15) | 0.00 | 1.0 |
-
-Bugs whose effect lies outside the diff are almost never found:
-
-- **Without tools, none are found.** The model only sees the changed function, which looks correct on its own.
-- **With tools, the agent rarely looks.** In 13 of 15 reviews it called no tool or only the linter. Both hits came from reviews where it ran the test suite or a check, which exposed the broken caller or test.
-- **The agent cannot find callers.** `read_file` needs a file name, and nothing tells the agent that `cart.py` or `report.py` exists. A tool that lists the usages of a changed name (for example a `find_usages` search), or running the existing tests on every change to a function's signature or return value, are the obvious next steps.
 
 ---
 
