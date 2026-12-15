@@ -21,14 +21,15 @@ DRAFT = ReviewDraft(
 class FakeGitHub:
     """Records every call; fails on the named steps."""
 
-    def __init__(self, *fail_on: str) -> None:
+    def __init__(self, *fail_on: str, text: str = "text") -> None:
         self.fail_on = fail_on
+        self.text = text
         self.calls: list[tuple[str, dict]] = []
 
     async def call_tool(self, tool: str, arguments: dict):
         self.calls.append((tool, arguments))
         failed = self.steps()[-1] in self.fail_on
-        return SimpleNamespace(content=[SimpleNamespace(text="text")], is_error=failed)
+        return SimpleNamespace(content=[SimpleNamespace(text=self.text)], is_error=failed)
 
     def steps(self) -> list[str]:
         return [arguments.get("method", "comment") for _, arguments in self.calls]
@@ -97,3 +98,11 @@ def test_failed_cleanup_keeps_the_original_error():
 def test_fetching_is_read_only_by_default():
     assert "GITHUB_READ_ONLY=1" in _server().args
     assert "GITHUB_READ_ONLY=0" in _server(read_only=False).args
+
+
+def test_login_request_instead_of_token_is_an_error():
+    # What GitHub's MCP server answers when GITHUB_PERSONAL_ACCESS_TOKEN is missing.
+    github = FakeGitHub(text="Visit https://github.com/login/device and enter the code 1234-ABCD")
+    with pytest.raises(RuntimeError, match="GITHUB_PERSONAL_ACCESS_TOKEN"):
+        post(github)
+    assert github.steps() == ["create"]

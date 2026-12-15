@@ -14,13 +14,16 @@ written by the model. Only use it on PRs you trust.
 import argparse
 import asyncio
 import io
+import os
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import traceback
 from dataclasses import replace
 from pathlib import Path
+from typing import NoReturn
 
 from dotenv import load_dotenv
 
@@ -29,7 +32,7 @@ from pr_reviewer.backend.llm_backend import LLMBackend, backend_from_env
 from pr_reviewer.backend.models import ReviewResult
 from pr_reviewer.github.comments import ReviewDraft, build_review
 from pr_reviewer.github.mcp_client import fetch_diff, post_review
-from scripts.telegram_notify import notify_review
+from scripts.telegram_notify import notify_failure, notify_review
 
 # Minutes to wait before trying again when the LLM is overloaded.
 RETRY_WAITS_MIN = (1, 2, 4)
@@ -118,7 +121,10 @@ def main(argv: list[str] | None = None) -> None:
     if not utf8_mode():
         sys.exit("Please run with: python -X utf8 -m scripts.review_pr <number>")
 
-    diff = asyncio.run(fetch_diff(args.owner, args.repo, args.pr))
+    try:
+        diff = asyncio.run(fetch_diff(args.owner, args.repo, args.pr))
+    except Exception as e:  # noqa: BLE001 - any failure must be reported, see fail()
+        fail(args, "could not fetch the diff", e)
     if not diff.strip():
         sys.exit(f"PR #{args.pr} has no changes to review.")
 
@@ -128,18 +134,56 @@ def main(argv: list[str] | None = None) -> None:
             checkout_pr(args.pr, Path(tmp))
             result = review_with_waits(diff, Path(tmp), backend_from_env(), config)
         except subprocess.CalledProcessError as e:
-            sys.exit(f"Could not get the PR's files: {e.stderr}")
+            fail(args, "could not get the PR's files", e.stderr)
         except ReviewError as e:
-            sys.exit(f"Review failed: {error_details(e)}")
+            fail(args, "review failed", error_details(e))
 
     draft = build_review(result, diff)
     show(draft)  # before posting, so the review is not lost if posting fails
     if not args.post:
         print("Nothing was posted. Add --post to post a review.")
         return
-    asyncio.run(post_review(args.owner, args.repo, args.pr, draft))
+    try:
+        asyncio.run(post_review(args.owner, args.repo, args.pr, draft))
+    except Exception as e:  # noqa: BLE001 - any failure must be reported, see fail()
+        fail(args, "posting on GitHub failed", e)
     print(f"Review posted on PR #{args.pr}.")
     notify_review(args.pr, result)
+
+
+def fail(args: argparse.Namespace, reason: str, error: BaseException | str) -> NoReturn:
+    """Stop with an error that is visible outside the log.
+
+    The workflow step has continue-on-error, so the check stays green even
+    when no review was posted. An error annotation shows on the run's page,
+    and with --post the team also gets a Telegram message.
+    """
+    if isinstance(error, BaseException):
+        traceback.print_exception(error)  # full details stay in the log
+        error = describe(error)
+    message = f"{reason[0].upper()}{reason[1:]}: {error}"
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::error title=AI review not posted::{annotation_text(message)}", flush=True)
+    if args.post:
+        notify_failure(args.pr, reason)
+    sys.exit(message)
+
+
+def describe(error: BaseException) -> str:
+    """The innermost error's text and notes.
+
+    The MCP client wraps errors in exception groups whose own text is only
+    "unhandled errors in a TaskGroup".
+    """
+    while isinstance(error, BaseExceptionGroup) and error.exceptions:
+        error = error.exceptions[0]
+    return " ".join([str(error) or type(error).__name__, *getattr(error, "__notes__", [])])
+
+
+def annotation_text(message: str) -> str:
+    """Escape a message for a GitHub Actions workflow command (one line, max. 1000 chars)."""
+    message = message[:1000]
+    return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 if __name__ == "__main__":

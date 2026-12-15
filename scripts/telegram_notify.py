@@ -40,10 +40,19 @@ def format_summary(pr: int, result: ReviewResult) -> str:
 
 
 def notify_review(pr: int, result: ReviewResult) -> None:
+    _notify(format_summary(pr, result))
+
+
+def notify_failure(pr: int, reason: str) -> None:
+    """Tell the team that no review was posted, so a silent chat is not mistaken for success."""
+    _notify(f"PR #{pr}: AI review not posted ({reason}). Details are in the GitHub Action log.")
+
+
+def _notify(text: str) -> None:
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         print("Telegram not configured, skipping.")
         return
     try:
-        send_message(format_summary(pr, result))
+        send_message(text)
     except requests.RequestException as e:
         print(f"Telegram notification failed: {e}")  # Review ist trotzdem gepostet

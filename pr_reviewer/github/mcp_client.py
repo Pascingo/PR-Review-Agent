@@ -95,4 +95,12 @@ async def _call(session: ClientSession, tool: str, arguments: dict) -> str:
     text = result.content[0].text if result.content else ""
     if getattr(result, "is_error", getattr(result, "isError", False)):
         raise RuntimeError(f"{tool} failed: {text}")
+    # Without a token the server answers every call with login instructions
+    # ("Visit https://github.com/login/device ...") instead of an error, so
+    # nothing would be posted while the script reports success.
+    if "github.com/login/device" in text:
+        raise RuntimeError(
+            f"{tool} failed: GitHub asked for a login instead of using a token. "
+            "Is GITHUB_PERSONAL_ACCESS_TOKEN set?"
+        )
     return text
