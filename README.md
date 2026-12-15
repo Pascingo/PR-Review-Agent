@@ -50,7 +50,7 @@ flowchart LR
 3. The reviewer fetches the diff and a copy of the PR's files.
 4. The agent reviews the diff with an LLM. When it needs more context or proof, it calls tools.
 5. Findings on changed lines become inline comments; everything else goes into the review summary.
-6. A one-line summary goes to Telegram, e.g. `PR #12: 2 possible bugs, 1 style hint`.
+6. A summary goes to Telegram: a first line like `PR #12: 2 possible bugs, 1 style hint`, a link to the PR, the up to 5 most severe findings (file, line, severity, shortened message), the review's summary and the model, steps and duration.
 
 ### Example finding (illustrative, as posted on GitHub)
 
@@ -78,7 +78,7 @@ The whole system is one Python package, started by a GitHub Action. No server or
 | GitHub client | `pr_reviewer/github/mcp_client.py` | Fetches the diff and posts the review through the GitHub MCP server |
 | Comments | `pr_reviewer/github/comments.py` | Maps findings to diff lines, formats comments and summary |
 | Review script | `scripts/review_pr.py` | One end-to-end review of a PR; waits when the LLM is busy; posts only with `--post` |
-| Telegram | `scripts/telegram_notify.py` | Sends the one-line summary after a review was posted |
+| Telegram | `scripts/telegram_notify.py` | Sends the summary after a review was posted, or a short message if none was posted |
 | GitHub Action | `.github/workflows/pr-review.yml` | Starts a review when a PR is opened |
 | Evaluation | `evaluation/` | 27 test PRs, scoring, repeated runs, results |
 
