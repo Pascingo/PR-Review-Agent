@@ -233,9 +233,29 @@ python -m evaluation.evaluate --provider gemini --model gemini-3.5-flash-lite --
 python -m evaluation.evaluate --provider ollama --model qwen2.5:7b --no-tools --output evaluation/results/ollama-no-tools.json
 ```
 
-### Results
+### Final results
 
-Prompt v3, the 21 diff cases, 3 runs per configuration, 0 failed reviews. Mean, with the lowest and highest run in brackets. Raw data: [`evaluation/results/`](evaluation/results/). The results with prompt v4 and `find_usages`, on all 27 cases, follow in the next section.
+Prompt v4 with `find_usages`, all 27 cases, 3 runs per configuration. Diagnosis: mean over all reviews, with the lowest and highest run in brackets. Raw data: [`evaluation/results/final/`](evaluation/results/final/).
+
+| Configuration | Diagnosis (all 18 bugs) | Diff cases (13 bugs) | Context cases (5 bugs) | False positives / PR | Requests / PR | Failed reviews |
+|---|---|---|---|---|---|---|
+| Gemini 3.5 Flash-Lite, tools on | **85% (78–94%)** | 85% | **87%** | **0.00** | 2.5 | 0 of 81 |
+| Gemini 3.5 Flash-Lite, tools off | 69% (67–72%) | **87%** | 20% | **0.00** | 1.0 | 0 of 81 |
+| Qwen 2.5 7B (Ollama, local), tools on | 54% (47–61%) | 71% | 7% | 0.38 | 1.1 | 3 of 81 (invalid JSON) |
+| Qwen 2.5 7B (Ollama, local), tools off | 48% (33–61%) | 62% | 13% | 0.44 | 1.0 | 0 of 81 |
+
+What the results show:
+
+- **Gemini with tools is the best configuration:** 85% of all planted bugs diagnosed and no false positives.
+- **Tools matter when the bug's effect lies in another file.** On the diff cases, Gemini is equally good with or without tools (85% vs. 87%), because the bug is visible in the diff. On the context cases, tools raise Gemini's hit rate from 20% to 87%: `find_usages` lets it find the caller or test that the change breaks. This costs 2.5 instead of 1.0 requests per review.
+- **The small local model barely uses its tools.** Qwen makes 1.1 requests per review, so it almost never calls a tool and gains little from `find_usages`. Tools still help it on the diff cases (62% → 71%) and slightly reduce false positives.
+- **Qwen reports many false alarms** (about 0.4 per PR) and three times returned invalid JSON even after a correction round.
+- **The ranges overlap.** With 18 planted bugs, one case is about 6 percentage points, so differences below about 10 points are within the noise of 3 runs.
+- **Some bugs stay hard:** the race condition and the exact float comparison are rarely diagnosed.
+
+### Earlier results (prompt v3, 21 cases)
+
+Before the context cases and `find_usages` existed, the same comparison on the 21 diff cases gave the following. Raw data: [`evaluation/results/`](evaluation/results/) (files without `final/`).
 
 | Configuration | Location detection | Diagnosis | False positives / PR | Requests / PR |
 |---|---|---|---|---|
@@ -244,12 +264,7 @@ Prompt v3, the 21 diff cases, 3 runs per configuration, 0 failed reviews. Mean, 
 | Qwen 2.5 7B (Ollama, local), tools on | 87% (85–92%) | 72% (62–85%) | 0.17 | 1.0 |
 | Qwen 2.5 7B (Ollama, local), tools off | 74% (62–85%) | 64% (54–77%) | 0.21 | 1.0 |
 
-What the results show:
-
-- **For the small local model, tools help:** location detection rises from 74% to 87%, diagnosis from 64% to 72%, and false positives drop.
-- **For Gemini, tools do not raise the hit rate on these cases.** Their bug is visible in the diff, so a strong model needs no extra context. Tools cost about twice the requests. What they add is proof: findings backed by a failing test are marked verified and keep their full confidence. Tools become essential once the bug's effect lies in another file (see the context cases below).
-- **The ranges overlap.** With 13 planted bugs, one case is 7.7 percentage points, so differences below about 10 points are within the noise of 3 runs.
-- **Some bugs stay hard:** the race condition and the exact float comparison are rarely diagnosed; the model reports nothing or a side issue.
+On these cases, tools did not raise Gemini's hit rate: the bug is visible in the diff, so a strong model needs no extra context. That changed with the context cases below.
 
 ### Results: context cases
 
