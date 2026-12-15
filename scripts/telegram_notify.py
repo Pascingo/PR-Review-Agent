@@ -27,7 +27,7 @@ def send_message(text):
 
 def format_summary(pr: int, result: ReviewResult) -> str:
     counts = Counter(f.category for f in result.review.findings)
-    if not counts:
+    if not counts
         return f"PR #{pr}: no findings 🎉"
     parts = []
     if counts["bug"]:
