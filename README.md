@@ -414,7 +414,7 @@ python -X utf8 -m scripts.review_pr 8 --post   # show the review, then post it
 2. The agent reviews a temporary copy of the PR's committed files (without any local `.env`).
 3. Findings on lines shown in the diff become inline comments; all others go into the summary, which also reports the model and the steps used.
 4. The review is submitted as `COMMENT`, so it neither approves nor blocks the PR. If something fails before it is submitted, the pending review is deleted, so nobody sees half a review.
-5. After posting, the Telegram summary is sent. If Telegram fails, the review stays posted.
+5. After posting, the Telegram summary is sent. If Telegram fails, the review stays posted. To test the notification end to end, open a small pull request: the GitHub Action reviews it, posts the review and sends the summary to the team's Telegram group.
 
 Only our code talks to GitHub; the LLM gets no GitHub tools. If the LLM is unavailable (HTTP 429, 5xx or no connection), the script waits 1, 2 and then 4 minutes before giving up. Nothing is posted if the review fails. Every run asks the model again, so running `--post` twice posts two reviews.
 
