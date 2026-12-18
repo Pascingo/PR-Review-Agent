@@ -100,7 +100,10 @@ scripts/
 evaluation/
 ├── dataset.json          # 27 test PRs (18 with a planted bug, 9 clean)
 ├── evaluate.py           # runner and scoring
-├── results/              # saved results per model and configuration
+├── test_evaluation.py    # tests for the scoring and the dataset
+├── results/final/        # final results (prompt v4, 27 cases)
+├── results/              # earlier results (prompt v3)
+├── report_template.md    # evaluation report with the final results
 └── README.md             # evaluation details
 tests/                    # unit tests with a fake LLM and a fake GitHub
 .github/workflows/
@@ -187,7 +190,7 @@ Design choices that apply to all versions:
 | **v1** | Rules for bugs, risks, style; three tools (`read_file`, `run_linter`, `run_tests`); "use tools when the diff alone is not enough"; low confidence for guesses | First working version | On PR #8: right line, wrong reason, 100% confidence, no tool used (3 of 3 runs) |
 | **v2** | Describes `run_check`; asks to prove bugs with a tool; warns that a line left with only spaces is a syntax error; `check_id` in the answer format; agent-side confidence cap and verification | v1 never checked its claims, and the prompt did not even mention `run_check` | Tool calls 6 → 28 per evaluation run, 6 bugs demonstrated by failing checks (before: 0); same diagnosis rate; requests per PR 1.4 → 2.7 |
 | **v3** | A passing test only refutes a suspicion if it asserts the *correct* behaviour (with a neutral example); a clean linter does not mean correct code; untestable security problems are reported anyway; verification raises confidence but is not required | v2 made the model drop real bugs: it wrote tests that expected the error (e.g. "passes when `KeyError` is raised"), the test passed, and the finding was deleted | Diagnosis rate 64% → 77% (3 runs each), requests per PR 2.3 → 1.9 |
-| **v4** | Adds `find_usages`; when a change renames or removes something or changes a function's parameters, return value or errors, check its callers and tests and name the code that breaks | The agent judged a changed function on its own and had no way to find callers, so bugs whose effect is in another file were found in 2 of 15 reviews | Bugs in other files 13% → 87%, diff cases 79% → 85%, false positives 0.04 → 0.00; requests per PR 1.9 → 2.5 |
+| **v4** | Adds `find_usages`; when a change renames or removes something or changes a function's parameters, return value or errors, check its callers and tests and name the code that breaks | The agent judged a changed function on its own and had no way to find callers, so bugs whose effect is in another file were found in 2 of 15 reviews | Gemini with tools, v3 vs. v4 (3 runs each, 14 Dec): bugs in other files 13% → 87%, diff cases 79% → 85%, false positives 0.04 → 0.00; requests per PR 1.9 → 2.5. Final rerun of v4: see [section 7](#7-evaluation) |
 
 The v3 example deliberately uses a function (`parse_age`) that does not appear in the evaluation dataset. A first draft used `city({})`, which is one of the test cases. That would have taught the agent the answer to a test question and inflated the score.
 
@@ -300,7 +303,7 @@ The first real test showed that a reviewer can point at the right line and still
 | 5. Prompt v3 | v2 dropped real bugs when the model's own (wrong) test passed or the linter was clean | Only tests asserting the correct behaviour refute a suspicion; report untestable security problems anyway | Diagnosis 64% → 77%, fewer requests (2.3 → 1.9 per PR) |
 | 6. Rate limits | About 7 of 63 reviews failed with HTTP 429 and counted as misses | Pause between cases, bounded retries, failed reviews left out of the rates | 0 failed reviews in the final comparison |
 | 7. GitHub Action | The Action used a model that kept timing out, and a hanging review blocked merging | Default to `gemini-3.5-flash-lite` (overridable), review step may fail without failing the check, 15-minute limit | A busy LLM no longer blocks pull requests |
-| 8. `find_usages` + prompt v4 | Bugs whose effect is in another file (a caller, a test) were found in 2 of 15 reviews; the agent had no way to find callers | New tool that lists every use of a name; the prompt asks to check callers and tests when a function's interface or behaviour changes | 13 of 15 found; diff cases and false positives also improved |
+| 8. `find_usages` + prompt v4 | Bugs whose effect is in another file (a caller, a test) were found in 2 of 15 reviews; the agent had no way to find callers | New tool that lists every use of a name; the prompt asks to check callers and tests when a function's interface or behaviour changes | 13 of 15 found (final rerun: 14 of 15, see section 7) |
 
 ---
 
@@ -428,10 +431,10 @@ Design decisions:
 ## 12. Tests
 
 ```bash
-python -m pytest -q
+python -m pytest -q tests evaluation
 ```
 
-About 150 tests in `tests/` and `evaluation/test_evaluation.py`. They use a fake LLM and a fake GitHub, so they need no API key, post nothing and run in seconds. They cover:
+164 tests: 124 in `tests/` (run by a plain `python -m pytest`) and 40 in `evaluation/test_evaluation.py`. They use a fake LLM and a fake GitHub, so they need no API key, post nothing and run in seconds. They cover:
 
 - the agent loop: tool calls, step limit, JSON correction, API failures, traces (also when a review fails)
 - verification and the confidence cap, including a model claiming a verification that never ran
