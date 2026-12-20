@@ -87,7 +87,22 @@ bandit matches patterns without knowing where the data comes from, so many hits 
 
 This changes the prompt, so `PROMPT_VERSION` is now `5`. Without hits, the prompt is the same as v4. bandit runs with the other tools' commands, so in the sandbox when it is on. If bandit fails, the review continues without hints.
 
-**Turning it off.** `AgentConfig(security_scan=False)` skips the scan, so the evaluation can compare reviews with and without the hints. For that, `evaluation/security_dataset.json` adds 10 security cases (6 bugs, 4 clean look-alikes), and the runner has the option `--no-security-scan`; see the [evaluation README](evaluation/README.md#security-dataset-added-after-the-group-project). The comparison has not been run yet.
+**Turning it off.** `AgentConfig(security_scan=False)` skips the scan, so the evaluation can compare reviews with and without the hints. For that, `evaluation/security_dataset.json` adds 10 security cases (6 bugs, 4 clean look-alikes), and the runner has the option `--no-security-scan`; see the [evaluation README](evaluation/README.md#security-dataset-added-after-the-group-project).
+
+**Result (gemini-3.5-flash-lite, with tools, 3 runs each, 20 Dec 2026).** The hints made no measurable difference:
+
+| | With bandit hints | Without |
+|---|---|---|
+| Security bugs diagnosed | 18 / 18 (100 %) | 18 / 18 (100 %) |
+| False alarms on the 3 clean cases bandit warns about | 0 / 9 | 0 / 9 |
+| False alarm on `shell=True` with a fixed command (no hint) | 3 / 3 | 3 / 3 |
+| Requests per PR | 2.6 | 1.8 |
+
+- The model knows these well-known patterns without help. It also ignored every bandit false alarm, so the hints do no harm.
+- Its only false alarm, a fixed shell command, came from the model itself, without a hint.
+- The request numbers include attempts rejected by rate limits (429), which hit the run with hints more often, so they do not show a real cost.
+- Where the hints could still help is untested: weaker models (such as the local Qwen) and larger diffs, where a pattern is easier to overlook.
+- The results are in `evaluation/results/security/`.
 
 **Files.**
 

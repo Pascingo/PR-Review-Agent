@@ -43,6 +43,8 @@ The hints help if the diagnosis rate rises without more false positives on the c
 
 Each case also exists as a pull request on GitHub, marked "EVALUATION – DO NOT MERGE", to show a live review.
 
+Result with gemini-3.5-flash-lite (with tools, 3 runs each): with and without the hints, all 18 bug reviews diagnosed the bug, the three bandit false alarms were never reported, and the fixed shell command was reported in every run (by the model itself, as it gets no hint). The hints do not change Gemini's results on these cases. Requests per PR (2.6 vs. 1.8) include attempts rejected by rate limits and do not show a real cost. Files: `results/security/gemini-scan.json`, `results/security/gemini-no-scan.json`.
+
 ## Repeated runs
 
 LLM answers vary between runs, so one run cannot tell an improvement from luck. The runner therefore runs the whole dataset 3 times by default (`--repeat N` to change it). The summary holds the mean of each rate, with the lowest and highest run under `spread`. `per_case` shows how often each case was located and diagnosed, e.g. `"diagnosed": 2, "runs": 3`. Cases diagnosed in some runs but not all are printed at the end.
