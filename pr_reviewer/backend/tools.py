@@ -66,10 +66,12 @@ run on the host, which is only acceptable for PRs from people you trust.
 """
 
 import ast
+import json
 import os
 import re
 import subprocess
 import sys
+import time
 import tokenize
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -115,6 +117,14 @@ SKIPPED_DIRS = {"__pycache__", "venv", "env", "node_modules", "build", "dist", "
 
 # A Python identifier: the only thing find_usages accepts as a name.
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# bandit: only hits of at least this severity are passed on. Low-severity
+# hits (e.g. every `assert` in a test) would mostly be noise for the model.
+BANDIT_MIN_SEVERITY = "medium"
+# bandit checks never reported: B101 flags every assert, which tests need.
+BANDIT_SKIPPED = "B101"
+# At most this many hints go into the prompt.
+MAX_SECURITY_HINTS = 10
 
 # Environment variables commands may see. Everything else (API keys, tokens)
 # is left out. These are only what Python and pytest need to run normally.
@@ -168,6 +178,17 @@ class SyntaxIssue:
 
     path: str
     line: int
+    message: str
+
+
+@dataclass(frozen=True)
+class SecurityHint:
+    """A bandit hit on a line the PR adds. A hint, not a confirmed finding."""
+
+    path: str
+    line: int
+    test_id: str  # e.g. "B602"
+    severity: str  # "MEDIUM" or "HIGH"
     message: str
 
 
@@ -275,6 +296,57 @@ class Toolbox:
                     )
                 )
         return issues
+
+    def security_hints(
+        self, paths: list[str], added_lines: dict[str, set[int]]
+    ) -> list[SecurityHint]:
+        """Run bandit on the changed Python files; keep hits on added lines.
+
+        bandit finds insecure patterns (shell=True, eval, pickle, hard-coded
+        passwords, weak hashes) by reading the code, without running it. It
+        also flags harmless code, so the model gets the hits as hints and
+        decides what is a real risk. Hits on unchanged lines are dropped:
+        the review is about what the PR changes. Never raises; if bandit
+        fails, there are simply no hints.
+        """
+        targets = []
+        for path in paths:
+            file = self._safe_path(path)
+            if not isinstance(file, str) and file.is_file():
+                targets.append(self._relative(file))
+        if not targets:
+            return []
+        exit_code, output = self._run(
+            [
+                "-m",
+                "bandit",
+                "--format",
+                "json",
+                "--quiet",
+                "--exit-zero",
+                "--severity-level",
+                BANDIT_MIN_SEVERITY,
+                "--skip",
+                BANDIT_SKIPPED,
+                *targets,
+            ]
+        )
+        hints = []
+        for result in _bandit_results(exit_code, output):
+            path = _normalise(result.get("filename", ""))
+            line = result.get("line_number")
+            if line not in added_lines.get(path, set()):
+                continue
+            hints.append(
+                SecurityHint(
+                    path=path,
+                    line=line,
+                    test_id=str(result.get("test_id", "")),
+                    severity=str(result.get("issue_severity", "")),
+                    message=str(result.get("issue_text", "")),
+                )
+            )
+        return hints[:MAX_SECURITY_HINTS]
 
     def find_usages(self, name: str) -> str:
         """List every line in the repository's Python files that uses `name`.
@@ -501,6 +573,7 @@ class Toolbox:
           like any other failed run.
         """
         container = None
+        started = time.perf_counter()
         if self.sandbox:
             # The docker client is our own trusted process; the container
             # only gets the variables DockerSandbox.command() sets.
@@ -525,11 +598,57 @@ class Toolbox:
             # Killing the docker client does not stop the container.
             if container:
                 self.sandbox.remove(container)
+                _log(f"sandbox: {_describe(python_args)} timed out after {timeout_s} s")
             return -1, f"Error: command timed out after {timeout_s} s"
         except OSError as e:  # e.g. docker is not installed
             return -1, f"Error: command could not start: {e}"
+        if container:
+            # One log line per command, so the Action's log shows that the
+            # sandbox was really used.
+            _log(
+                f"sandbox: {_describe(python_args)} -> exit {result.returncode} "
+                f"in {time.perf_counter() - started:.1f} s ({container})"
+            )
         output = (result.stdout + result.stderr).strip() or "(no output)"
         return result.returncode, output
+
+
+def _log(message: str) -> None:
+    """Progress line for the log (stderr, so it never mixes with results)."""
+    print(message, file=sys.stderr, flush=True)
+
+
+def _describe(python_args: list[str]) -> str:
+    """Short name of a command for the log, e.g. 'pytest' or 'ruff check'."""
+    if python_args[:1] == ["-m"] and len(python_args) > 1:
+        name = python_args[1]
+        return f"{name} check" if name == "ruff" else name
+    return "python"
+
+
+def _normalise(path: str) -> str:
+    """Same path spelling as in the diff: forward slashes, no leading './'."""
+    return path.replace("\\", "/").removeprefix("./")
+
+
+def _bandit_results(exit_code: int, output: str) -> list[dict[str, Any]]:
+    """The 'results' list of bandit's JSON report, or [] if there is none.
+
+    The output may start with warnings (stdout and stderr are combined), so
+    the JSON is taken from the first line that opens an object.
+    """
+    if exit_code != 0:
+        return []
+    lines = output.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("{")), None)
+    if start is None:
+        return []
+    try:
+        report = json.loads("\n".join(lines[start:]))
+    except json.JSONDecodeError:
+        return []
+    results = report.get("results") if isinstance(report, dict) else None
+    return [r for r in results if isinstance(r, dict)] if isinstance(results, list) else []
 
 
 def _minimal_env() -> dict[str, str]:

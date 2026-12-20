@@ -84,6 +84,13 @@ class ReviewResult(BaseModel):
     model: str = Field(description="Name of the LLM that produced the review.")
     steps: int = Field(ge=0, description="Number of agent loop iterations.")
     duration_s: float = Field(ge=0.0, description="Total runtime in seconds.")
+    sandbox: str | None = Field(
+        default=None,
+        description="Where the tools' commands ran, e.g. 'docker (image)'; None = on the host.",
+    )
+    security_hints: int = Field(
+        default=0, ge=0, description="Number of bandit hints given to the model."
+    )
 
     def count(self, category: Category) -> int:
         """Number of findings in the given category."""

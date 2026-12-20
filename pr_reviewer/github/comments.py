@@ -86,9 +86,10 @@ def build_review(result: ReviewResult, diff: str) -> ReviewDraft:
     if rest:
         parts.append("### Findings outside the changed lines")
         parts.extend(f"**{_location(f)}**\n\n{_format(f)}" for f in rest)
+    tools = "Docker sandbox" if result.sandbox else "on the host"
     parts.append(
         f"---\nModel: {result.model} | Steps used: {result.steps} | "
-        f"Duration: {result.duration_s} s\n\n"
+        f"Duration: {result.duration_s} s | Tools ran: {tools}\n\n"
         "Written by an AI and may be wrong. A person decides whether to merge."
     )
     return ReviewDraft(summary="\n\n".join(parts), comments=inline)
