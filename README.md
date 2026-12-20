@@ -87,7 +87,7 @@ bandit matches patterns without knowing where the data comes from, so many hits 
 
 This changes the prompt, so `PROMPT_VERSION` is now `5`. Without hits, the prompt is the same as v4. bandit runs with the other tools' commands, so in the sandbox when it is on. If bandit fails, the review continues without hints.
 
-**Turning it off.** `AgentConfig(security_scan=False)` skips the scan, so the evaluation can compare reviews with and without the hints. That comparison has not been run yet: the evaluation dataset has no case for these patterns so far.
+**Turning it off.** `AgentConfig(security_scan=False)` skips the scan, so the evaluation can compare reviews with and without the hints. For that, `evaluation/security_dataset.json` adds 10 security cases (6 bugs, 4 clean look-alikes), and the runner has the option `--no-security-scan`; see the [evaluation README](evaluation/README.md#security-dataset-added-after-the-group-project). The comparison has not been run yet.
 
 **Files.**
 

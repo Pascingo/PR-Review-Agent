@@ -23,6 +23,26 @@ Results distinguish finding the right location from explaining the bug correctly
 
 After changing the dataset or scoring rules, rerun each configuration before comparing its results with other runs. Result files from earlier versions use the previous scoring and dataset and cannot be compared.
 
+## Security dataset (added after the group project)
+
+`security_dataset.json` holds 10 cases in the group `security`, to measure whether the bandit hints (prompt v5) help. It is a separate file so the results of the 27 original cases stay comparable.
+
+- 6 PRs with a security bug that bandit flags at medium or high severity: a shell command built from user input (`shell=True`), unpickling a cookie, `eval` on a user's formula, `yaml.load` with the unsafe loader on an upload, `verify=False` on a payment API call, passwords hashed with MD5
+- 4 clean PRs that look suspicious: MD5 as a cache key, SHA-1 as an ETag, a server binding to `0.0.0.0` inside a container (bandit warns on all three), and `shell=True` with a fixed command (bandit only rates it low, so no hint)
+
+The tests check which hints each case gets, so a result can be explained: every bug gets exactly one hint on its line, three clean cases get one false alarm.
+
+Compare the same model with and without the hints:
+
+```bash
+python -m evaluation.evaluate --dataset evaluation/security_dataset.json --model MODEL_NAME --provider gemini --tools --output evaluation/results/security/MODEL-scan.json
+python -m evaluation.evaluate --dataset evaluation/security_dataset.json --model MODEL_NAME --provider gemini --tools --no-security-scan --output evaluation/results/security/MODEL-no-scan.json
+```
+
+The hints help if the diagnosis rate rises without more false positives on the clean cases. Then rerun the 27 original cases with prompt v5, to check that nothing else got worse.
+
+Each case also exists as a pull request on GitHub, marked "EVALUATION – DO NOT MERGE", to show a live review.
+
 ## Repeated runs
 
 LLM answers vary between runs, so one run cannot tell an improvement from luck. The runner therefore runs the whole dataset 3 times by default (`--repeat N` to change it). The summary holds the mean of each rate, with the lowest and highest run under `spread`. `per_case` shows how often each case was located and diagnosed, e.g. `"diagnosed": 2, "runs": 3`. Cases diagnosed in some runs but not all are printed at the end.

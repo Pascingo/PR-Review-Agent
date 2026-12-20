@@ -151,8 +151,12 @@ def evaluate_dataset(
     trace_dir: Path,
     delay_s: float = 0.0,
     retry_waits_s: Iterable[float] = RETRY_WAITS_S,
+    security_scan: bool = True,
 ) -> dict[str, Any]:
-    """Run all cases against one model/tools configuration."""
+    """Run all cases against one model/tools configuration.
+
+    security_scan=False reviews without the bandit hints, to measure them.
+    """
     rows: list[dict[str, Any]] = []
     # The agent client's own quick retries also count towards the rate
     # limit; our slower retries above replace them.
@@ -174,7 +178,9 @@ def evaluate_dataset(
                     case["diff"],
                     Path(repo.name),
                     backend,
-                    AgentConfig(use_tools=use_tools, trace_dir=case_traces),
+                    AgentConfig(
+                        use_tools=use_tools, trace_dir=case_traces, security_scan=security_scan
+                    ),
                     client=counted_client,
                 ),
                 retry_waits_s,
@@ -235,6 +241,7 @@ def evaluate_dataset(
             "provider": backend.name,
             "model": backend.model_name,
             "tools": use_tools,
+            "security_scan": security_scan,
         }
     )
     return {"summary": summary, "cases": rows}
@@ -288,6 +295,7 @@ def evaluate_repeated(
     trace_dir: Path,
     repeats: int,
     delay_s: float = DEFAULT_DELAY_S,
+    security_scan: bool = True,
 ) -> dict[str, Any]:
     """Run the whole dataset `repeats` times and summarise the spread.
 
@@ -297,7 +305,14 @@ def evaluate_repeated(
     "spread"; "per_case" shows how often each case was located/diagnosed.
     """
     runs = [
-        evaluate_dataset(dataset, backend, use_tools, trace_dir / f"run-{index + 1}", delay_s)
+        evaluate_dataset(
+            dataset,
+            backend,
+            use_tools,
+            trace_dir / f"run-{index + 1}",
+            delay_s,
+            security_scan=security_scan,
+        )
         for index in range(repeats)
     ]
     return combine_runs(runs)
@@ -346,6 +361,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--tools", dest="use_tools", action="store_true")
     parser.add_argument("--no-tools", dest="use_tools", action="store_false")
     parser.set_defaults(use_tools=True)
+    parser.add_argument(
+        "--no-security-scan",
+        dest="security_scan",
+        action="store_false",
+        help="review without the bandit hints (to measure whether they help)",
+    )
     parser.add_argument("--trace-dir", type=Path, default=ROOT / "traces")
     parser.add_argument("--output", type=Path, default=ROOT / "results" / "latest.json")
     parser.add_argument(
@@ -389,7 +410,13 @@ def main() -> None:
     if args.repeat < 1:
         raise SystemExit("--repeat must be at least 1.")
     report = evaluate_repeated(
-        dataset, backend, args.use_tools, args.trace_dir, args.repeat, args.delay
+        dataset,
+        backend,
+        args.use_tools,
+        args.trace_dir,
+        args.repeat,
+        args.delay,
+        security_scan=args.security_scan,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
