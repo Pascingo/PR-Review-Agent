@@ -109,8 +109,8 @@ def review_with_waits(
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Review a GitHub pull request.")
     parser.add_argument("pr", type=int, help="pull request number")
-    parser.add_argument("--owner", default="HSLU-DLM03-DevOps-LLMs")
-    parser.add_argument("--repo", default="DLM03-H26-Project-1")
+    parser.add_argument("--owner", default="Pascingo")
+    parser.add_argument("--repo", default="PR-Review-Agent")
     parser.add_argument("--no-tools", action="store_true", help="review without tools")
     parser.add_argument("--post", action="store_true", help="post the review on GitHub")
     parser.add_argument("--trace-dir", type=Path, default=Path("traces"))
