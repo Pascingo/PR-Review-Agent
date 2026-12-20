@@ -1,6 +1,3 @@
-import ast
-
-
 def calculate(expression: str) -> float:
-    """Evaluate a number or list typed into the web form."""
-    return ast.literal_eval(expression)
+    """Evaluate a formula typed into the web form, e.g. '2 * (3 + 4)'."""
+    return eval(expression)
