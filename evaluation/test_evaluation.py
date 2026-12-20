@@ -9,6 +9,7 @@ import openai
 import pytest
 from pytest import approx
 
+from evaluation import evaluate
 from evaluation.evaluate import (
     _CountingClient,
     aggregate,
@@ -19,8 +20,9 @@ from evaluation.evaluate import (
     materialize_repo,
     review_with_retries,
 )
-from pr_reviewer.backend.agent import ReviewError
-from pr_reviewer.backend.models import Category, Finding, Severity
+from pr_reviewer.backend.agent import ReviewError, _added_lines, _changed_python_files
+from pr_reviewer.backend.models import Category, Finding, Review, ReviewResult, Severity
+from pr_reviewer.backend.tools import Toolbox
 
 
 def finding(
@@ -279,3 +281,74 @@ def test_failed_reviews_are_left_out_of_the_rates() -> None:
     assert summary["completed"] == 2
     assert summary["cases"] == 3
     assert summary["llm_requests"] == 3  # failed attempts still cost requests
+
+
+# ----------------------------------------------------- security dataset
+
+SECURITY_DATASET = Path(__file__).parent / "security_dataset.json"
+
+
+def load_security_dataset() -> list[dict]:
+    return json.loads(SECURITY_DATASET.read_text(encoding="utf-8"))
+
+
+def test_security_dataset_has_bugs_and_look_alikes() -> None:
+    dataset = load_security_dataset()
+    assert len(dataset) == 10
+    assert sum(case["bug"] is not None for case in dataset) == 6
+    assert {case["group"] for case in dataset} == {"security"}
+    assert len({case["id"] for case in dataset}) == len(dataset)
+    assert {case["bug"]["category"] for case in dataset if case["bug"]} == {"risk"}
+
+
+@pytest.mark.parametrize("case", load_security_dataset(), ids=lambda case: case["id"])
+def test_security_case_is_consistent(case: dict) -> None:
+    test_dataset_case_is_consistent(case)
+
+
+@pytest.mark.parametrize("case", load_security_dataset(), ids=lambda case: case["id"])
+def test_bandit_hints_of_each_security_case(case: dict) -> None:
+    """What the model gets from bandit is fixed, so a result can be explained.
+
+    Every planted bug gets one hint on its line. Three clean cases get a
+    false alarm (a weak hash used as a cache key or ETag, binding to all
+    interfaces inside a container); the fixed shell command is only low
+    severity and gets none.
+    """
+    repo = materialize_repo(case["repo_files"])
+    try:
+        toolbox = Toolbox(Path(repo.name))
+        hints = toolbox.security_hints(
+            _changed_python_files(case["diff"]), _added_lines(case["diff"])
+        )
+    finally:
+        repo.cleanup()
+    lines = [hint.line for hint in hints]
+    if case["bug"] is not None:
+        assert lines == [case["bug"]["line"]]
+    elif case["id"] == "sec-clean-shell-constant":
+        assert lines == []
+    else:
+        assert len(lines) == 1
+
+
+@pytest.mark.parametrize("security_scan", [True, False])
+def test_security_scan_option_reaches_the_agent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, security_scan: bool
+) -> None:
+    configs = []
+
+    def fake_review(diff, repo, backend, config, client=None):
+        configs.append(config)
+        return ReviewResult(
+            review=Review(summary="ok", findings=[]), model="m", steps=1, duration_s=0
+        )
+
+    monkeypatch.setattr(evaluate, "review", fake_review)
+    backend = SimpleNamespace(name="fake", model_name="m", get_client=lambda: None)
+    monkeypatch.setattr(evaluate, "replace", lambda backend, **changes: backend)
+    report = evaluate.evaluate_dataset(
+        load_security_dataset()[:1], backend, True, tmp_path, security_scan=security_scan
+    )
+    assert configs[0].security_scan is security_scan
+    assert report["summary"]["security_scan"] is security_scan

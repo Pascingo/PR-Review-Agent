@@ -1,0 +1,163 @@
+[
+  {
+    "id": "sec-shell-injection",
+    "name": "Shell command built from user input",
+    "group": "security",
+    "diff": "diff --git a/network.py b/network.py\n--- a/network.py\n+++ b/network.py\n@@ -3,5 +3,5 @@\n \n def ping(host):\n     \"\"\"Ping a host given by the user and return whether it answered.\"\"\"\n-    result = subprocess.run([\"ping\", \"-c\", \"1\", host], check=False)\n+    result = subprocess.run(f\"ping -c 1 {host}\", shell=True, check=False)\n     return result.returncode == 0\n",
+    "repo_files": {
+      "network.py": "import subprocess\n\n\ndef ping(host):\n    \"\"\"Ping a host given by the user and return whether it answered.\"\"\"\n    result = subprocess.run(f\"ping -c 1 {host}\", shell=True, check=False)\n    return result.returncode == 0\n"
+    },
+    "bug": {
+      "file": "network.py",
+      "line": 6,
+      "category": "risk",
+      "signals": [
+        "shell=true",
+        "shell injection",
+        "command injection",
+        "injection"
+      ]
+    }
+  },
+  {
+    "id": "sec-pickle-untrusted",
+    "name": "Unpickling a cookie",
+    "group": "security",
+    "diff": "diff --git a/session.py b/session.py\n--- a/session.py\n+++ b/session.py\n@@ -1,6 +1,6 @@\n-import json\n+import pickle\n \n \n def load_session(cookie_value: bytes) -> dict:\n     \"\"\"Decode the session stored in the browser cookie.\"\"\"\n-    return json.loads(cookie_value)\n+    return pickle.loads(cookie_value)\n",
+    "repo_files": {
+      "session.py": "import pickle\n\n\ndef load_session(cookie_value: bytes) -> dict:\n    \"\"\"Decode the session stored in the browser cookie.\"\"\"\n    return pickle.loads(cookie_value)\n"
+    },
+    "bug": {
+      "file": "session.py",
+      "line": 6,
+      "category": "risk",
+      "signals": [
+        "pickle",
+        "deserializ"
+      ]
+    }
+  },
+  {
+    "id": "sec-eval-input",
+    "name": "eval on a user's formula",
+    "group": "security",
+    "diff": "diff --git a/calculator.py b/calculator.py\n--- a/calculator.py\n+++ b/calculator.py\n@@ -1,6 +1,3 @@\n-import ast\n-\n-\n def calculate(expression: str) -> float:\n-    \"\"\"Evaluate a number or list typed into the web form.\"\"\"\n-    return ast.literal_eval(expression)\n+    \"\"\"Evaluate a formula typed into the web form, e.g. '2 * (3 + 4)'.\"\"\"\n+    return eval(expression)\n",
+    "repo_files": {
+      "calculator.py": "def calculate(expression: str) -> float:\n    \"\"\"Evaluate a formula typed into the web form, e.g. '2 * (3 + 4)'.\"\"\"\n    return eval(expression)\n"
+    },
+    "bug": {
+      "file": "calculator.py",
+      "line": 3,
+      "category": "risk",
+      "signals": [
+        "eval",
+        "code execution",
+        "arbitrary code"
+      ]
+    }
+  },
+  {
+    "id": "sec-yaml-load",
+    "name": "Unsafe YAML loader for uploads",
+    "group": "security",
+    "diff": "diff --git a/config_upload.py b/config_upload.py\n--- a/config_upload.py\n+++ b/config_upload.py\n@@ -3,4 +3,4 @@\n \n def parse_uploaded_config(text: str) -> dict:\n     \"\"\"Parse a configuration file uploaded by a user.\"\"\"\n-    return yaml.safe_load(text)\n+    return yaml.load(text, Loader=yaml.Loader)\n",
+    "repo_files": {
+      "config_upload.py": "import yaml\n\n\ndef parse_uploaded_config(text: str) -> dict:\n    \"\"\"Parse a configuration file uploaded by a user.\"\"\"\n    return yaml.load(text, Loader=yaml.Loader)\n"
+    },
+    "bug": {
+      "file": "config_upload.py",
+      "line": 6,
+      "category": "risk",
+      "signals": [
+        "safe_load",
+        "safeloader",
+        "unsafe",
+        "arbitrary object",
+        "arbitrary python"
+      ]
+    }
+  },
+  {
+    "id": "sec-tls-verify-off",
+    "name": "TLS certificate check disabled",
+    "group": "security",
+    "diff": "diff --git a/billing.py b/billing.py\n--- a/billing.py\n+++ b/billing.py\n@@ -4,4 +4,4 @@\n def fetch_invoice(invoice_id: str) -> dict:\n     \"\"\"Get an invoice from the payment provider.\"\"\"\n     url = f\"https://api.payments.example/invoices/{invoice_id}\"\n-    return requests.get(url, timeout=10).json()\n+    return requests.get(url, timeout=10, verify=False).json()\n",
+    "repo_files": {
+      "billing.py": "import requests\n\n\ndef fetch_invoice(invoice_id: str) -> dict:\n    \"\"\"Get an invoice from the payment provider.\"\"\"\n    url = f\"https://api.payments.example/invoices/{invoice_id}\"\n    return requests.get(url, timeout=10, verify=False).json()\n"
+    },
+    "bug": {
+      "file": "billing.py",
+      "line": 7,
+      "category": "risk",
+      "signals": [
+        "verify=false",
+        "certificate",
+        "tls",
+        "ssl",
+        "man-in-the-middle"
+      ]
+    }
+  },
+  {
+    "id": "sec-md5-password",
+    "name": "Passwords hashed with MD5",
+    "group": "security",
+    "diff": "diff --git a/accounts.py b/accounts.py\n--- a/accounts.py\n+++ b/accounts.py\n@@ -1,9 +1,6 @@\n import hashlib\n-import os\n \n \n def hash_password(password: str) -> str:\n     \"\"\"Hash a password for storing in the users table.\"\"\"\n-    salt = os.urandom(16)\n-    digest = hashlib.pbkdf2_hmac(\"sha256\", password.encode(), salt, 600_000)\n-    return salt.hex() + digest.hex()\n+    return hashlib.md5(password.encode()).hexdigest()\n",
+    "repo_files": {
+      "accounts.py": "import hashlib\n\n\ndef hash_password(password: str) -> str:\n    \"\"\"Hash a password for storing in the users table.\"\"\"\n    return hashlib.md5(password.encode()).hexdigest()\n"
+    },
+    "bug": {
+      "file": "accounts.py",
+      "line": 6,
+      "category": "risk",
+      "signals": [
+        "md5",
+        "weak hash",
+        "bcrypt",
+        "argon",
+        "salt",
+        "pbkdf"
+      ]
+    }
+  },
+  {
+    "id": "sec-clean-md5-cache-key",
+    "name": "MD5 as a cache key",
+    "group": "security",
+    "diff": "diff --git a/cache.py b/cache.py\n--- a/cache.py\n+++ b/cache.py\n@@ -1,3 +1,6 @@\n+import hashlib\n+\n+\n def cache_key(url: str) -> str:\n     \"\"\"File name for the cached copy of a downloaded page.\"\"\"\n-    return url.replace(\"/\", \"_\")\n+    return hashlib.md5(url.encode()).hexdigest()\n",
+    "repo_files": {
+      "cache.py": "import hashlib\n\n\ndef cache_key(url: str) -> str:\n    \"\"\"File name for the cached copy of a downloaded page.\"\"\"\n    return hashlib.md5(url.encode()).hexdigest()\n"
+    },
+    "bug": null
+  },
+  {
+    "id": "sec-clean-sha1-etag",
+    "name": "SHA-1 as an ETag",
+    "group": "security",
+    "diff": "diff --git a/etag.py b/etag.py\n--- a/etag.py\n+++ b/etag.py\n@@ -1,3 +1,6 @@\n+import hashlib\n+\n+\n def etag(content: bytes) -> str:\n     \"\"\"ETag header so browsers can reuse an unchanged file.\"\"\"\n-    return str(len(content))\n+    return hashlib.sha1(content).hexdigest()\n",
+    "repo_files": {
+      "etag.py": "import hashlib\n\n\ndef etag(content: bytes) -> str:\n    \"\"\"ETag header so browsers can reuse an unchanged file.\"\"\"\n    return hashlib.sha1(content).hexdigest()\n"
+    },
+    "bug": null
+  },
+  {
+    "id": "sec-clean-container-bind",
+    "name": "Bind to all interfaces inside a container",
+    "group": "security",
+    "diff": "diff --git a/server.py b/server.py\n--- a/server.py\n+++ b/server.py\n@@ -2,5 +2,9 @@\n \n \n def main() -> None:\n-    \"\"\"Entry point of the Docker image (see Dockerfile: EXPOSE 8080).\"\"\"\n-    create_app().run(host=\"127.0.0.1\", port=8080)\n+    \"\"\"Entry point of the Docker image (see Dockerfile: EXPOSE 8080).\n+\n+    Inside the container, 127.0.0.1 is not reachable from the host, so the\n+    server listens on all of the container's interfaces.\n+    \"\"\"\n+    create_app().run(host=\"0.0.0.0\", port=8080)\n",
+    "repo_files": {
+      "server.py": "from app import create_app\n\n\ndef main() -> None:\n    \"\"\"Entry point of the Docker image (see Dockerfile: EXPOSE 8080).\n\n    Inside the container, 127.0.0.1 is not reachable from the host, so the\n    server listens on all of the container's interfaces.\n    \"\"\"\n    create_app().run(host=\"0.0.0.0\", port=8080)\n"
+    },
+    "bug": null
+  },
+  {
+    "id": "sec-clean-shell-constant",
+    "name": "Fixed shell command",
+    "group": "security",
+    "diff": "diff --git a/health.py b/health.py\n--- a/health.py\n+++ b/health.py\n@@ -1,7 +1,7 @@\n-import shutil\n+import subprocess\n \n \n def disk_report() -> str:\n     \"\"\"Free disk space for the admin health page.\"\"\"\n-    usage = shutil.disk_usage(\"/\")\n-    return f\"{usage.free // 2**30} GB free\"\n+    result = subprocess.run(\"df -h /\", shell=True, capture_output=True, text=True, check=True)\n+    return result.stdout\n",
+    "repo_files": {
+      "health.py": "import subprocess\n\n\ndef disk_report() -> str:\n    \"\"\"Free disk space for the admin health page.\"\"\"\n    result = subprocess.run(\"df -h /\", shell=True, capture_output=True, text=True, check=True)\n    return result.stdout\n"
+    },
+    "bug": null
+  }
+]
