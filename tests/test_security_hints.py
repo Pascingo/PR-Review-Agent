@@ -121,6 +121,38 @@ def test_bandit_failure_gives_no_hints(
     assert Toolbox(repo).security_hints(["runner.py"], {"runner.py": {5}}) == []
 
 
+REPORT = json.dumps(
+    {
+        "results": [
+            {
+                "filename": "./runner.py",
+                "line_number": 5,
+                "test_id": "B602",
+                "issue_severity": "HIGH",
+                "issue_text": "shell=True",
+            }
+        ]
+    },
+    indent=2,
+)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        REPORT,
+        "[main] WARNING something\n" + REPORT,  # warning before the report
+        REPORT + "\n[tester] WARNING nosec encountered",  # stderr comes after stdout
+    ],
+)
+def test_report_is_read_despite_warnings_and_leading_dot(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    monkeypatch.setattr(Toolbox, "_run", lambda self, args, timeout_s=0: (0, output))
+    [hint] = Toolbox(repo).security_hints(["runner.py"], {"runner.py": {5}})
+    assert (hint.path, hint.line) == ("runner.py", 5)
+
+
 # ------------------------------------------------------- hints in the review
 
 

@@ -634,8 +634,9 @@ def _normalise(path: str) -> str:
 def _bandit_results(exit_code: int, output: str) -> list[dict[str, Any]]:
     """The 'results' list of bandit's JSON report, or [] if there is none.
 
-    The output may start with warnings (stdout and stderr are combined), so
-    the JSON is taken from the first line that opens an object.
+    stdout and stderr are combined, so warnings can come before or after
+    the report. The JSON starts at the first line that opens an object, and
+    raw_decode() reads exactly one object, ignoring anything after it.
     """
     if exit_code != 0:
         return []
@@ -644,7 +645,7 @@ def _bandit_results(exit_code: int, output: str) -> list[dict[str, Any]]:
     if start is None:
         return []
     try:
-        report = json.loads("\n".join(lines[start:]))
+        report, _ = json.JSONDecoder().raw_decode("\n".join(lines[start:]))
     except json.JSONDecodeError:
         return []
     results = report.get("results") if isinstance(report, dict) else None
