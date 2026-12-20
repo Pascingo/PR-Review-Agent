@@ -97,18 +97,18 @@ This changes the prompt, so `PROMPT_VERSION` is now `5`. Without hits, the promp
 | `pr_reviewer/backend/agent.py` | `_added_lines` from the diff, the hints in the prompt, `security_scan` |
 | `pr_reviewer/backend/prompts.py` | `security_hints_prompt`, `PROMPT_VERSION = "5"` |
 | `environment.yaml`, `sandbox/Dockerfile` | bandit installed |
-| `tests/test_security_hints.py` | 20 tests, see below |
+| `tests/test_security_hints.py` | 23 tests, see below |
 
-**Tests.** The 20 new tests check:
+**Tests.** The 23 new tests check:
 
 - which lines count as added
 - that bandit reports `shell=True` on an added line but not on an unchanged one, and never reports asserts or low severity
-- that blocked and missing files are not scanned, and that a failing bandit gives no hints
+- that blocked and missing files are not scanned, that the report is read even with warnings before or after it, and that a failing bandit gives no hints
 - that the hints reach the prompt and can be switched off
 - the log lines, and the "Tools ran" line in the summary
 - bandit inside a real container, which is skipped without Docker
 
-With these and the sandbox tests, `python -m pytest -q tests evaluation` runs 203 tests (163 in `tests/`).
+With these and the sandbox tests, `python -m pytest -q tests evaluation` runs 206 tests (166 in `tests/`).
 
 ---
 
