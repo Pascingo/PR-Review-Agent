@@ -56,7 +56,7 @@ def test_post_sends_exactly_what_was_shown(posted, capsys):
     review_pr.main(["8", "--post"])
     owner, repo, pr, draft = posted[0]
     assert len(posted) == 1
-    assert (owner, repo, pr) == ("HSLU-DLM03-DevOps-LLMs", "DLM03-H26-Project-1", 8)
+    assert (owner, repo, pr) == ("Pascingo", "PR-Review-Agent", 8)
     assert draft.summary in capsys.readouterr().out
 
 
@@ -245,4 +245,4 @@ def test_telegram_message_links_to_the_pr(posted, monkeypatch):
     sent = []
     monkeypatch.setattr(review_pr, "notify_review", lambda *args: sent.append(args))
     review_pr.main(["8", "--post"])
-    assert sent[0][2] == "https://github.com/HSLU-DLM03-DevOps-LLMs/DLM03-H26-Project-1/pull/8"
+    assert sent[0][2] == "https://github.com/Pascingo/PR-Review-Agent/pull/8"

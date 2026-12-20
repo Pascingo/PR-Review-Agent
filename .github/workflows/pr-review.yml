@@ -65,4 +65,8 @@ jobs:
           LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-3.5-flash-lite' }}
           telegram_bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           telegram_chat_id: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python -X utf8 -m scripts.review_pr "$PR_NUMBER" --post
+        # Review the PR in the repository this workflow runs in, so a fork or
+        # copy of this project does not post to the original repository.
+        run: >-
+          python -X utf8 -m scripts.review_pr "$PR_NUMBER" --post
+          --owner "${GITHUB_REPOSITORY%%/*}" --repo "${GITHUB_REPOSITORY#*/}"
