@@ -43,6 +43,10 @@ The hints help if the diagnosis rate rises without more false positives on the c
 
 Each case also exists as a pull request on GitHub, marked "EVALUATION – DO NOT MERGE", to show a live review.
 
+Result with gemini-3.5-flash-lite (with tools, 3 runs each): with and without the hints, all 18 bug reviews diagnosed the bug, the three bandit false alarms were never reported, and the fixed shell command was reported in every run (by the model itself, as it gets no hint). The hints do not change Gemini's results on these cases. Requests per PR (2.6 vs. 1.8) include attempts rejected by rate limits and do not show a real cost. Files: `results/security/gemini-scan.json`, `results/security/gemini-no-scan.json`.
+
+Result with qwen2.5:7b (Ollama, with tools, 3 runs each): with the hints, 12 of 18 bug reviews diagnosed the bug (4 of 6 in every run), without them 10 of 18 (between 2 and 4 of 6 per run). On the clean cases, Qwen raised 6 false alarms in 12 reviews with the hints and 11 without. Qwen recognises `yaml.load` and `verify=False` in every run but names a line 3 lines too early, outside the ±2-line tolerance, so those reviews count as missed. Files: `results/security/qwen-scan.json`, `results/security/qwen-no-scan.json`.
+
 ## Repeated runs
 
 LLM answers vary between runs, so one run cannot tell an improvement from luck. The runner therefore runs the whole dataset 3 times by default (`--repeat N` to change it). The summary holds the mean of each rate, with the lowest and highest run under `spread`. `per_case` shows how often each case was located and diagnosed, e.g. `"diagnosed": 2, "runs": 3`. Cases diagnosed in some runs but not all are printed at the end.

@@ -87,7 +87,34 @@ bandit matches patterns without knowing where the data comes from, so many hits 
 
 This changes the prompt, so `PROMPT_VERSION` is now `5`. Without hits, the prompt is the same as v4. bandit runs with the other tools' commands, so in the sandbox when it is on. If bandit fails, the review continues without hints.
 
-**Turning it off.** `AgentConfig(security_scan=False)` skips the scan, so the evaluation can compare reviews with and without the hints. For that, `evaluation/security_dataset.json` adds 10 security cases (6 bugs, 4 clean look-alikes), and the runner has the option `--no-security-scan`; see the [evaluation README](evaluation/README.md#security-dataset-added-after-the-group-project). The comparison has not been run yet.
+**Turning it off.** `AgentConfig(security_scan=False)` skips the scan, so the evaluation can compare reviews with and without the hints. For that, `evaluation/security_dataset.json` adds 10 security cases (6 bugs, 4 clean look-alikes), and the runner has the option `--no-security-scan`; see the [evaluation README](evaluation/README.md#security-dataset-added-after-the-group-project).
+
+**Result (gemini-3.5-flash-lite, with tools, 3 runs each, 20 Dec 2026).** The hints made no measurable difference:
+
+| | With bandit hints | Without |
+|---|---|---|
+| Security bugs diagnosed | 18 / 18 (100 %) | 18 / 18 (100 %) |
+| False alarms on the 3 clean cases bandit warns about | 0 / 9 | 0 / 9 |
+| False alarm on `shell=True` with a fixed command (no hint) | 3 / 3 | 3 / 3 |
+| Requests per PR | 2.6 | 1.8 |
+
+- The model knows these well-known patterns without help. It also ignored every bandit false alarm, so the hints do no harm.
+- Its only false alarm, a fixed shell command, came from the model itself, without a hint.
+- The request numbers include attempts rejected by rate limits (429), which hit the run with hints more often, so they do not show a real cost.
+
+**Result with a weaker model (qwen2.5:7b via Ollama, local, with tools, 3 runs each, 20 Dec 2026).** Here the hints help, mostly against false alarms:
+
+| | With bandit hints | Without |
+|---|---|---|
+| Security bugs diagnosed | 12 / 18 (67 %, the same in all runs) | 10 / 18 (56 %, runs between 33 and 67 %) |
+| False alarms on clean cases (12 reviews) | 6 | 11 |
+| Requests per PR | 1.2 | 1.1 |
+
+- With the hints, Qwen reported the MD5 cache key and the SHA-1 ETag less often (3 of 6 reviews instead of 6 of 6) and its results were stable across runs.
+- More bugs diagnosed (12 vs. 10) is only a tendency: the runs without hints reach the same 67 % at best.
+- Most "missed" bugs are a line-number problem, not a recognition problem: Qwen explains `yaml.load` and `verify=False` correctly in every run, with and without hints, but names a line 3 lines too early. The scoring only accepts ±2 lines, so these count as false alarms on buggy cases. This happens even though the hint names the right line.
+- Larger diffs, where a pattern is easier to overlook, are still untested.
+- The results are in `evaluation/results/security/` (`gemini-*` and `qwen-*`).
 
 **Files.**
 
