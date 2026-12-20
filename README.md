@@ -2,7 +2,7 @@
 
 An LLM-based agent that reviews every pull request automatically. It reads the changes, checks suspected bugs with real tools (linter, tests, its own verification tests), posts its findings as comments on the changed lines, and sends a short summary to the team's Telegram group.
 
-> **About this repository.** This is my personal continuation of a group project. The original was built by a team of four for the module **DLM03 – DevOps and LLMs** at HSLU (autumn 2026) and handed in on 18 Dec 2026. The [first section](#changes-since-the-group-project) describes what I added afterwards. Everything below [Original group project](#original-group-project) is the group's work, unchanged since the hand-in.
+> **About this repository.** This is my personal continuation of a group project. The original was built by a team of four for the module **DLM03 – DevOps and LLMs** at HSLU (autumn 2026) and handed in on 18 December 2026. The [first section](#changes-since-the-group-project) describes what I added afterwards. Everything below [Original group project](#original-group-project) is the group's work, unchanged since the hand-in.
 
 ---
 
