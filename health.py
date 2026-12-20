@@ -1,7 +1,7 @@
-import shutil
+import subprocess
 
 
 def disk_report() -> str:
     """Free disk space for the admin health page."""
-    usage = shutil.disk_usage("/")
-    return f"{usage.free // 2**30} GB free"
+    result = subprocess.run("df -h /", shell=True, capture_output=True, text=True, check=True)
+    return result.stdout
