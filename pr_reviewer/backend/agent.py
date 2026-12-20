@@ -51,6 +51,7 @@ from pr_reviewer.backend.models import (
     ReviewResult,
     Severity,
 )
+from pr_reviewer.backend.sandbox import DockerSandbox, SandboxError, sandbox_from_env
 from pr_reviewer.backend.tools import Check, CheckStatus, SyntaxIssue, Toolbox
 
 
@@ -105,7 +106,7 @@ def review(
     run = _Run(
         client=client or backend.get_client(),
         model=backend.model_name,
-        toolbox=Toolbox(repo_path),
+        toolbox=Toolbox(repo_path, sandbox=_sandbox(config.use_tools)),
         use_tools=config.use_tools,
     )
     syntax_issues = run.toolbox.syntax_issues(_changed_python_files(diff))
@@ -142,6 +143,20 @@ def review(
         steps=steps,
         duration_s=round(time.perf_counter() - start, 2),
     )
+
+
+def _sandbox(use_tools: bool) -> DockerSandbox | None:
+    """The configured sandbox, or None. Without tools, no command ever runs.
+
+    A sandbox that was requested but is unusable stops the review: running
+    PR code on the host instead would silently drop the protection.
+    """
+    if not use_tools:
+        return None
+    try:
+        return sandbox_from_env()
+    except SandboxError as e:
+        raise ReviewError(f"Tool sandbox unavailable: {e}") from e
 
 
 def _changed_python_files(diff: str) -> list[str]:

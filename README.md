@@ -2,6 +2,75 @@
 
 An LLM-based agent that reviews every pull request automatically. It reads the changes, checks suspected bugs with real tools (linter, tests, its own verification tests), posts its findings as comments on the changed lines, and sends a short summary to the team's Telegram group.
 
+> **About this repository.** This is my personal continuation of a group project. The original was built by a team of four for the course **DLM03 – DevOps and LLMs** at HSLU (autumn 2026) and handed in on 18 Dec 2026. The [first section](#changes-since-the-group-project) describes what I added afterwards. Everything below [Original group project](#original-group-project) is the group's work, unchanged since the hand-in.
+
+---
+
+## Changes since the group project
+
+| Change | What it does | Affects original sections |
+|---|---|---|
+| [Own repository](#own-repository) | The Action reviews PRs in the repository it runs in | 11 |
+| [Docker sandbox for the tools](#docker-sandbox-for-the-tools) | The PR's tests and the model's checks run in a locked-down container | 4, 9, 11, 12, 13, 14 |
+
+Where these changes and an original section disagree, this section is current.
+
+### Own repository
+
+The project moved from the course organisation to this repository. The Action now passes its own repository to `scripts/review_pr.py` (`--owner`, `--repo`), so a copy of this project reviews and posts in its own repository, not the original one. Without these options, the script uses `Pascingo/PR-Review-Agent`.
+
+### Docker sandbox for the tools
+
+**Why.** `run_tests` executes code from the pull request, and `run_check` executes a test the model wrote, which a malicious PR can influence. In the group project, that code got no API keys, but otherwise ran with the reviewer's rights: it could read files outside the repository, use the network or exhaust the machine ([original section 13](#13-security)).
+
+**What changed.** With `TOOL_SANDBOX=docker`, `run_linter`, `run_tests` and `run_check` run in a Docker container. The container has:
+
+- no network, so the code cannot send anything anywhere
+- the repository mounted read-only, a read-only file system apart from a small `/tmp`, and `.env` replaced by an empty file
+- no secrets: only `HOME` and `PYTHONDONTWRITEBYTECODE` are set
+- a non-root user, no Linux capabilities, no privilege escalation
+- limits of 1 GB memory, 1 CPU and 128 processes, plus the existing timeouts; a timed-out container is removed
+
+If the sandbox is switched on but Docker or the image is missing, the review stops with an error instead of running the code unprotected. `read_file`, `find_usages` and the syntax check do not execute code and still run directly.
+
+**Setup.** Start Docker, build the image once, and set `TOOL_SANDBOX=docker` in `.env`:
+
+```bash
+docker build -t pr-review-sandbox sandbox
+```
+
+Rebuild the image when `sandbox/Dockerfile` changes.
+
+| Variable | Description | Default |
+|---|---|---|
+| `TOOL_SANDBOX` | `docker` runs the tools' commands in the sandbox | not set: on the host, as in the group project |
+| `TOOL_SANDBOX_IMAGE` | Sandbox image name | `pr-review-sandbox:latest` |
+
+**GitHub Action.** The workflow builds the image from `main` and sets `TOOL_SANDBOX=docker`, so every review in the Action uses the sandbox, and a PR cannot change its own sandbox.
+
+**Files.**
+
+| File | Content |
+|---|---|
+| `pr_reviewer/backend/sandbox.py` | Builds the `docker run` command, checks that the image exists, removes timed-out containers |
+| `pr_reviewer/backend/tools.py` | `Toolbox._run` uses the sandbox when one is configured |
+| `pr_reviewer/backend/agent.py` | Checks the sandbox once before a review with tools |
+| `sandbox/Dockerfile` | Python 3.12 with pytest, ruff and this project's dependencies, non-root user |
+| `tests/test_sandbox.py` | 19 tests, see below |
+
+**Tests.** `python -m pytest -q tests evaluation` now runs 183 tests (143 in `tests/`). The 19 new tests check every restriction in the `docker run` command, that a timed-out container is removed, and that a missing sandbox stops the review. 8 of them start real containers and check that the code has no network, cannot write to the repository, cannot read files outside it, sees an empty `.env`, gets no secrets and does not run as root. Those 8 are skipped if Docker or the image is missing.
+
+**Limits.**
+
+- The container has no network, so it cannot install packages. The image contains this project's dependencies; tests of a repository that needs others fail with an `ImportError`, which `run_check` reports as `BROKEN` (no evidence), never as a demonstrated bug.
+- A container is strong isolation, not a guarantee: it shares the host's kernel. The Action therefore still skips PRs from forks.
+
+---
+
+## Original group project
+
+*From here on: the original group project, as handed in on 18 Dec 2026.*
+
 Course project for **DLM03 – DevOps and LLMs** at HSLU (autumn 2026). Goals, scope and timeline are in [Milestone1_PROJECT_DESCRIPTION.md](Milestone1_PROJECT_DESCRIPTION.md).
 
 The review is **advisory only**: the agent never approves, blocks, merges or pushes code. People keep the final decision.

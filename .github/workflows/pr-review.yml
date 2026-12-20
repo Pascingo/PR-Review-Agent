@@ -46,6 +46,15 @@ jobs:
           environment-file: environment.yaml
           activate-environment: pr-review-agent
 
+      # The tools run the PR's tests and model-written checks in this image:
+      # no network, read-only repository, no secrets (see sandbox.py). It is
+      # built from main, so a PR cannot change its own sandbox. If the build
+      # fails, the review stops with "AI review not posted" instead of
+      # running the code unprotected.
+      - name: Build the tool sandbox
+        continue-on-error: true
+        run: docker build --quiet --tag pr-review-sandbox sandbox
+
       - name: Review the PR and post the result
         # The review is advisory: if the LLM is unavailable, the run is marked
         # as failed in the log, but the check does not block the pull request.
@@ -59,6 +68,7 @@ jobs:
           GITHUB_PERSONAL_ACCESS_TOKEN: ${{ secrets.REVIEWER_GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_PROVIDER: gemini
+          TOOL_SANDBOX: docker
           # Set the repository variable LLM_MODEL (Settings > Secrets and
           # variables > Actions > Variables) to switch models without a PR.
           # Default: the model used in the evaluation, which answers reliably.

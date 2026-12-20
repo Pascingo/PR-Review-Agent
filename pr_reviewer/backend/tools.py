@@ -56,12 +56,13 @@ Known limitation: a test can also fail because the model expected the wrong
 behaviour. That is why the test code is kept as evidence and shown to the PR
 author, who can judge it.
 
-Security note for the GitHub Action (relevant for member B)
------------------------------------------------------------
+Security note
+-------------
 `run_tests` executes code from the pull request, and `run_check` executes
-code written by the model, which may be influenced by the pull request. That
-is fine for PRs from our own team, but unsafe for PRs from unknown forks.
-The Action should only run the agent with tools enabled for trusted PRs.
+code written by the model, which may be influenced by the pull request. With
+TOOL_SANDBOX=docker, every command runs in a locked-down container without
+network (see sandbox.py); the GitHub Action does this. Without it, commands
+run on the host, which is only acceptable for PRs from people you trust.
 """
 
 import ast
@@ -75,6 +76,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+
+from pr_reviewer.backend.sandbox import DockerSandbox, client_env
 
 # Limits for tool output. 8,000 characters are roughly 2,000 tokens, which
 # leaves enough room in the context window for the diff and several tool calls.
@@ -177,7 +180,10 @@ class Toolbox:
     relative paths and cannot choose a different base directory.
     """
 
-    def __init__(self, repo_path: Path) -> None:
+    def __init__(self, repo_path: Path, sandbox: DockerSandbox | None = None) -> None:
+        # Where commands run: in this Docker sandbox, or on the host if None.
+        self.sandbox = sandbox
+
         # resolve() turns the path into an absolute one without '..' or
         # symlinks. All safety checks compare against this normalised path.
         self.repo = repo_path.resolve()
@@ -232,12 +238,11 @@ class Toolbox:
         target = self._safe_path(path)
         if isinstance(target, str):
             return target
-        # 'sys.executable -m ruff' runs ruff with the same Python interpreter
-        # as the agent, i.e. from our conda environment, instead of whatever
-        # 'ruff' happens to be first on the PATH. '--output-format=concise'
-        # prints one line per finding, which keeps the output short.
+        # '--output-format=concise' prints one line per finding, which keeps
+        # the output short. '--no-cache' leaves no .ruff_cache folder behind
+        # (and the sandbox mounts the repository read-only anyway).
         exit_code, output = self._run(
-            [sys.executable, "-m", "ruff", "check", "--output-format=concise", str(target)]
+            ["-m", "ruff", "check", "--output-format=concise", "--no-cache", self._relative(target)]
         )
         return truncate(f"exit code {exit_code}\n{output}")
 
@@ -315,7 +320,7 @@ class Toolbox:
         # -q and --no-header shorten the output; -x stops at the first
         # failure, which is enough evidence and saves time and tokens.
         exit_code, output = self._run(
-            [sys.executable, "-m", "pytest", "-q", "--no-header", "-x", "-p", "no:cacheprovider"]
+            ["-m", "pytest", "-q", "--no-header", "-x", "-p", "no:cacheprovider"]
         )
         return truncate(f"exit code {exit_code}\n{output}")
 
@@ -344,10 +349,9 @@ class Toolbox:
             # which _classify() uses to tell real failures from broken tests.
             exit_code, output = self._run(
                 [
-                    sys.executable,
                     "-m",
                     "pytest",
-                    str(test_file),
+                    self._relative(test_file),
                     "-q",
                     "--no-header",
                     "-rfE",
@@ -474,8 +478,16 @@ class Toolbox:
             return f"Error: access to {path!r} is not allowed"
         return resolved
 
-    def _run(self, command: list[str], timeout_s: int = COMMAND_TIMEOUT_S) -> tuple[int, str]:
-        """Run a command in the repository; return its exit code and output.
+    def _relative(self, path: Path) -> str:
+        """`path` relative to the repository, the same on the host and in the sandbox."""
+        return path.relative_to(self.repo).as_posix() or "."
+
+    def _run(self, python_args: list[str], timeout_s: int = COMMAND_TIMEOUT_S) -> tuple[int, str]:
+        """Run `python <python_args>` in the repository; return exit code and output.
+
+        On the host, 'python' is sys.executable: the agent's own interpreter
+        from our conda environment, not whatever is first on the PATH. In the
+        sandbox, it is the image's Python (see sandbox.py).
 
         - cwd=self.repo: the command sees the repository as working directory,
           so ruff and pytest pick up the project's own configuration, and
@@ -488,18 +500,34 @@ class Toolbox:
         - A timeout is reported as exit code -1, so callers can handle it
           like any other failed run.
         """
+        container = None
+        if self.sandbox:
+            # The docker client is our own trusted process; the container
+            # only gets the variables DockerSandbox.command() sets.
+            container = self.sandbox.new_name()
+            hidden = tuple(name for name in BLOCKED_NAMES if (self.repo / name).exists())
+            command = self.sandbox.command(python_args, self.repo, container, hidden)
+            env = client_env()
+        else:
+            command = [sys.executable, *python_args]
+            env = _minimal_env()
         try:
             result = subprocess.run(
                 command,
                 cwd=self.repo,
-                env=_minimal_env(),
+                env=env,
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,
                 check=False,  # a failing exit code is a result, not an error
             )
         except subprocess.TimeoutExpired:
+            # Killing the docker client does not stop the container.
+            if container:
+                self.sandbox.remove(container)
             return -1, f"Error: command timed out after {timeout_s} s"
+        except OSError as e:  # e.g. docker is not installed
+            return -1, f"Error: command could not start: {e}"
         output = (result.stdout + result.stderr).strip() or "(no output)"
         return result.returncode, output
 
