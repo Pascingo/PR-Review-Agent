@@ -12,6 +12,7 @@ FROM python:3.12-slim
 RUN pip install --no-cache-dir \
         pytest==9.2.0 \
         ruff==0.17.6 \
+        bandit==1.9.4 \
         pydantic==2.14.4 \
         openai==3.57.0 \
         requests==2.34.2 \

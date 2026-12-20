@@ -31,6 +31,7 @@ Design decisions
 import argparse
 import ast
 import json
+import re
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -77,6 +78,9 @@ class AgentConfig:
     # False = plain LLM review without tools. Used in the evaluation to measure
     # whether tools actually improve the results.
     use_tools: bool = True
+    # Run bandit on the added lines and pass its hits as hints. False is used
+    # in the evaluation to measure whether the hints help.
+    security_scan: bool = True
     # How often the model may correct an invalid JSON answer.
     max_fix_attempts: int = 1
     # Folder for JSON traces; None = do not save traces.
@@ -103,13 +107,23 @@ def review(
         ReviewError: if the API fails or the model never returns a valid review.
     """
     start = time.perf_counter()
+    sandbox = _sandbox(config.use_tools)
+    if config.use_tools:
+        where = f"docker ({sandbox.image})" if sandbox else "off, commands run on the host"
+        print(f"Tool sandbox: {where}", file=sys.stderr, flush=True)
     run = _Run(
         client=client or backend.get_client(),
         model=backend.model_name,
-        toolbox=Toolbox(repo_path, sandbox=_sandbox(config.use_tools)),
+        toolbox=Toolbox(repo_path, sandbox=sandbox),
         use_tools=config.use_tools,
     )
-    syntax_issues = run.toolbox.syntax_issues(_changed_python_files(diff))
+    changed_files = _changed_python_files(diff)
+    syntax_issues = run.toolbox.syntax_issues(changed_files)
+    hints = (
+        run.toolbox.security_hints(changed_files, _added_lines(diff))
+        if config.security_scan
+        else []
+    )
     user_content = prompts.user_prompt(diff)
     if syntax_issues:
         diagnostics = "\n".join(
@@ -120,6 +134,10 @@ def review(
             f"{diagnostics}\n"
             "Report these as confirmed bugs. Do not replace a syntax diagnosis with a "
             "speculative runtime explanation."
+        )
+    if hints:
+        user_content += prompts.security_hints_prompt(
+            [f"{h.path}:{h.line}: [{h.test_id}, {h.severity}] {h.message}" for h in hints]
         )
     run.messages = [
         {"role": "system", "content": prompts.system_prompt(config.max_steps)},
@@ -142,6 +160,8 @@ def review(
         model=backend.model_name,
         steps=steps,
         duration_s=round(time.perf_counter() - start, 2),
+        sandbox=f"docker ({sandbox.image})" if sandbox else None,
+        security_hints=len(hints),
     )
 
 
@@ -179,6 +199,33 @@ def _changed_python_files(diff: str) -> list[str]:
         if path != "/dev/null" and path.endswith(".py"):
             paths.append(path)
     return list(dict.fromkeys(paths))
+
+
+# "@@ -12,3 +14,5 @@": the new file's hunk starts at line 14 and has 5 lines.
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def _added_lines(diff: str) -> dict[str, set[int]]:
+    """Per file, the new-file line numbers of lines the PR adds ('+' lines)."""
+    added: dict[str, set[int]] = {}
+    path: str | None = None
+    line = left = 0
+    for text in diff.split("\n"):
+        text = text.removesuffix("\r")
+        if left > 0:
+            if text.startswith(("-", "\\")):
+                continue  # removed line or "\ No newline at end of file"
+            if text.startswith("+") and path is not None:
+                added.setdefault(path, set()).add(line)
+            line += 1
+            left -= 1
+        elif text.startswith("+++ "):
+            name = text[4:].split("\t")[0].strip('"')
+            path = None if name == "/dev/null" else _normalize_path(name.removeprefix("b/"))
+        elif match := _HUNK.match(text):
+            line = int(match[1])
+            left = int(match[2] or 1)
+    return added
 
 
 def _apply_checks(review: Review, checks: dict[str, Check]) -> Review:

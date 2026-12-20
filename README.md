@@ -12,6 +12,7 @@ An LLM-based agent that reviews every pull request automatically. It reads the c
 |---|---|---|
 | [Own repository](#own-repository) | The Action reviews PRs in the repository it runs in | 11 |
 | [Docker sandbox for the tools](#docker-sandbox-for-the-tools) | The PR's tests and the model's checks run in a locked-down container | 4, 9, 11, 12, 13, 14 |
+| [Security scan with bandit](#security-scan-with-bandit) | Insecure patterns on the added lines go to the model as hints (prompt v5) | 3, 6, 9 |
 
 Where these changes and an original section disagree, this section is current.
 
@@ -32,6 +33,12 @@ The project moved from the course organisation to this repository. The Action no
 - limits of 1 GB memory, 1 CPU and 128 processes, plus the existing timeouts; a timed-out container is removed
 
 If the sandbox is switched on but Docker or the image is missing, the review stops with an error instead of running the code unprotected. `read_file`, `find_usages` and the syntax check do not execute code and still run directly.
+
+**How to see that it was used.**
+
+- The log starts every review with tools with `Tool sandbox: docker (pr-review-sandbox:latest)`, or `Tool sandbox: off, commands run on the host`.
+- Every command in the container adds a line like `sandbox: pytest -> exit 1 in 2.3 s (pr-review-check-…)`. No such line means the model used no tool that runs code in that review.
+- The summary posted on GitHub ends with `Tools ran: Docker sandbox` or `Tools ran: on the host`.
 
 **Setup.** Start Docker, build the image once, and set `TOOL_SANDBOX=docker` in `.env`:
 
@@ -54,16 +61,54 @@ Rebuild the image when `sandbox/Dockerfile` changes.
 |---|---|
 | `pr_reviewer/backend/sandbox.py` | Builds the `docker run` command, checks that the image exists, removes timed-out containers |
 | `pr_reviewer/backend/tools.py` | `Toolbox._run` uses the sandbox when one is configured |
-| `pr_reviewer/backend/agent.py` | Checks the sandbox once before a review with tools |
-| `sandbox/Dockerfile` | Python 3.12 with pytest, ruff and this project's dependencies, non-root user |
+| `pr_reviewer/backend/agent.py` | Checks the sandbox once before a review with tools, logs where the tools run |
+| `pr_reviewer/github/comments.py` | Adds where the tools ran to the summary |
+| `sandbox/Dockerfile` | Python 3.12 with pytest, ruff, bandit and this project's dependencies, non-root user |
 | `tests/test_sandbox.py` | 19 tests, see below |
 
-**Tests.** `python -m pytest -q tests evaluation` now runs 183 tests (143 in `tests/`). The 19 new tests check every restriction in the `docker run` command, that a timed-out container is removed, and that a missing sandbox stops the review. 8 of them start real containers and check that the code has no network, cannot write to the repository, cannot read files outside it, sees an empty `.env`, gets no secrets and does not run as root. Those 8 are skipped if Docker or the image is missing.
+**Tests.** The 19 new tests check every restriction in the `docker run` command, that a timed-out container is removed, and that a missing sandbox stops the review. 8 of them start real containers and check that the code has no network, cannot write to the repository, cannot read files outside it, sees an empty `.env`, gets no secrets and does not run as root. Those 8 are skipped if Docker or the image is missing.
 
 **Limits.**
 
 - The container has no network, so it cannot install packages. The image contains this project's dependencies; tests of a repository that needs others fail with an `ImportError`, which `run_check` reports as `BROKEN` (no evidence), never as a demonstrated bug.
 - A container is strong isolation, not a guarantee: it shares the host's kernel. The Action therefore still skips PRs from forks.
+
+### Security scan with bandit
+
+**Why.** The prompt asks for security risks (`risk`: shell or SQL injection, unsafe input handling, hard-coded secrets), but the model finds them only if it notices them in the diff. [bandit](https://bandit.readthedocs.io) finds such patterns reliably and for free. It reads the code without running it.
+
+**What changed.** Before the LLM, like the syntax check ([original section 3](#3-how-a-review-works)), bandit scans the changed Python files:
+
+- Only hits on lines the PR **adds** are kept. The review is about the change, not old code.
+- Only medium and high severity. Low-severity hits are mostly noise, and `assert` (B101) is always skipped because tests need it.
+- At most 10 hits go into the prompt, as hints: `runner.py:5: [B602, HIGH] subprocess call with shell=True identified, security issue.`
+
+bandit matches patterns without knowing where the data comes from, so many hits are harmless in context (`shell=True` with a fixed command, for example). The model is therefore told that the hints are often false alarms. It checks each one in the code and reports it as a `risk` only if it is really unsafe there. Unlike the syntax check, a hint never becomes a finding by itself.
+
+This changes the prompt, so `PROMPT_VERSION` is now `5`. Without hits, the prompt is the same as v4. bandit runs with the other tools' commands, so in the sandbox when it is on. If bandit fails, the review continues without hints.
+
+**Turning it off.** `AgentConfig(security_scan=False)` skips the scan, so the evaluation can compare reviews with and without the hints. That comparison has not been run yet: the evaluation dataset has no case for these patterns so far.
+
+**Files.**
+
+| File | Content |
+|---|---|
+| `pr_reviewer/backend/tools.py` | `Toolbox.security_hints`: runs bandit, keeps hits on added lines |
+| `pr_reviewer/backend/agent.py` | `_added_lines` from the diff, the hints in the prompt, `security_scan` |
+| `pr_reviewer/backend/prompts.py` | `security_hints_prompt`, `PROMPT_VERSION = "5"` |
+| `environment.yaml`, `sandbox/Dockerfile` | bandit installed |
+| `tests/test_security_hints.py` | 20 tests, see below |
+
+**Tests.** The 20 new tests check:
+
+- which lines count as added
+- that bandit reports `shell=True` on an added line but not on an unchanged one, and never reports asserts or low severity
+- that blocked and missing files are not scanned, and that a failing bandit gives no hints
+- that the hints reach the prompt and can be switched off
+- the log lines, and the "Tools ran" line in the summary
+- bandit inside a real container, which is skipped without Docker
+
+With these and the sandbox tests, `python -m pytest -q tests evaluation` runs 203 tests (163 in `tests/`).
 
 ---
 

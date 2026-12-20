@@ -21,7 +21,7 @@ it costs fewer tokens.
 
 # Increase this whenever the wording below changes, so evaluation results
 # can be traced back to the prompt that produced them.
-PROMPT_VERSION = "4"
+PROMPT_VERSION = "5"
 # v2: describes run_check, asks to verify confident bugs with a tool, warns
 #     about whitespace-only lines, and adds check_id to the answer format.
 # v3: v2 made the model drop real bugs when its own test passed (the test
@@ -33,6 +33,8 @@ PROMPT_VERSION = "4"
 #     caller, a test): it judged the changed function on its own and had no
 #     way to find callers. Adds find_usages and asks to check callers and
 #     tests whenever a change alters a function's interface or behaviour.
+# v5: adds bandit hits on the added lines as security hints (see
+#     security_hints_prompt). Unchanged when bandit finds nothing.
 
 # Upper limit for the diff we send. Longer diffs are cut; the model can still
 # read full files with the read_file tool. ~24,000 characters ≈ 6,000 tokens.
@@ -158,6 +160,24 @@ FINAL_ANSWER_PROMPT = (
     "You have no steps left. Do not call any more tools. "
     "Answer now with the JSON review, based on what you know."
 )
+
+
+def security_hints_prompt(hints: list[str]) -> str:
+    """Pass bandit's hits to the model as hints, not as confirmed findings.
+
+    bandit matches patterns (shell=True, eval, pickle, ...) without knowing
+    where the data comes from, so many hits are harmless in context. The
+    model checks each one in the code and reports only real risks.
+    """
+    listed = "\n".join(f"- {hint}" for hint in hints)
+    return (
+        "\n\nSecurity scanner hints (bandit, on lines this PR adds). These are "
+        "pattern matches and often false alarms:\n"
+        f"{listed}\n"
+        "Check each hint in the code. Report it, with category 'risk', only if "
+        "the code is really unsafe here, e.g. because input from users or "
+        "other systems reaches it. Ignore hints that are harmless in context."
+    )
 
 
 def fix_json_prompt(error: str) -> str:
